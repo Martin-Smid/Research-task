@@ -214,6 +214,7 @@ def _save_component(directory: Path, index: int, component: Any) -> dict[str, An
             "total_accreted_mass": component.total_accreted_mass,
             "accretion_history": component.accretion_history,
             "smooth_force": bool(getattr(component, "smooth_force", False)),
+            "E_diss_uldm_total": float(getattr(component, "E_diss_uldm_total", 0.0)),
         }
     else:
         raise TypeError(f"Unsupported checkpoint component: {component_type}")
@@ -292,9 +293,11 @@ def save_checkpoint(
 
         static_potential_file = None
         if simulation.static_potential is not None:
-            # the evaluated field (time independent), so that from_checkpoint needs no function
+            # the evaluated field (time independent) is written once, into the run folder; the manifest names it relative to it
             static_potential_file = "static_potential.npy"
-            _save_npy(temporary_directory / static_potential_file, simulation.static_potential(simulation))
+            run_file = Path(scribe.snapshot_directory) / static_potential_file
+            if not run_file.exists():
+                _save_npy(run_file, simulation.evolution.static_potential_field)
 
         manifest = {
             "schema_version": SCHEMA_VERSION,
@@ -306,7 +309,7 @@ def save_checkpoint(
             "waves": waves,
             "components": components,
             "external_density_file": external_density_file,
-            "static_potential_file": static_potential_file,
+            "static_potential_run_file": static_potential_file,
             "E_diss_sponge_total": float(getattr(simulation, "E_diss_sponge_total", 0.0)),
             "scribe": {
                 "accessible_times": scribe.accessible_times,
@@ -479,6 +482,7 @@ def _restore_component(
             ):
                 setattr(component, name, metadata[name])
             component.smooth_force = bool(metadata.get("smooth_force", False))     # absent in older checkpoints
+            component.E_diss_uldm_total = float(metadata.get("E_diss_uldm_total", 0.0))     # absent in older checkpoints
             return component
 
     raise ValueError(f"Unsupported checkpoint component: {component_type}")
@@ -500,10 +504,13 @@ def load_checkpoint(
         )
 
     config = manifest["simulation_config"]
-    static_file = manifest.get("static_potential_file")
-    if config["has_static_potential"] and static_potential is None and static_file is not None:
+    static_file = manifest.get("static_potential_run_file")            # run folder = <run>/checkpoints/step_*/../..
+    static_path = None if static_file is None else manifest_path.parent.parent.parent / static_file
+    if static_path is None and manifest.get("static_potential_file") is not None:      # older layout: inside the checkpoint folder
+        static_path = manifest_path.parent / manifest["static_potential_file"]
+    if config["has_static_potential"] and static_potential is None and static_path is not None:
         # the stored field replaces the function; a function passed by the user takes precedence
-        field = cp.asarray(np.load(manifest_path.parent / static_file, allow_pickle=False))
+        field = cp.asarray(np.load(static_path, allow_pickle=False))
         static_potential = lambda simulation: field
     if config["has_static_potential"] and static_potential is None:
         raise ValueError(

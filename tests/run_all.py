@@ -45,6 +45,7 @@ from test_sim_class_inputs import main as test_sim_class_inputs
 from test_sponge_energy import main as test_sponge_energy
 from test_static_potential_baryons import main as test_static_potential_baryons
 from test_checkpoint_switches import main as test_checkpoint_switches
+from test_checkpoint_extras import main as test_checkpoint_extras
 from test_sink_config_validation import main as test_sink_config_validation
 from test_time_step_gravity import main as test_time_step_gravity
 from test_sink_gravity_single_count import main as test_sink_gravity_single_count
@@ -88,6 +89,7 @@ def main():
         ("sponge energy is booked in E_diss (E_tot_cons holds, resume keeps it)", test_sponge_energy),
         ("static_potential acts on particles, sinks, gas and is stored in checkpoints", test_static_potential_baryons),
         ("class-level switches are stored in checkpoints", test_checkpoint_switches),
+        ("static_potential stored once per run, E_diss_uldm_total stored", test_checkpoint_extras),
         ("sink_formation keys are validated, missing threshold warns", test_sink_config_validation),
         ("time-step check includes gravity of the initial state", test_time_step_gravity),
     ]

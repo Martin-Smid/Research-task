@@ -168,7 +168,7 @@ What the code does with it:
   Before this change a test particle in such a well stayed at rest.
 - It is also called by `check_time_step_restriction` and in **every energy record** (`Diagnostics._compute_potential_energy`, term
   `W_static`, which includes the baryon and sink density). It should therefore be cheap and side-effect free.
-- It is stored in checkpoints as the evaluated field `static_potential.npy`: `from_checkpoint(path)` restores it as a function that returns
+- It is stored once per run as the evaluated field `<run folder>/static_potential.npy`: `from_checkpoint(path)` restores it as a function that returns
   this field, so no function has to be passed (a `static_potential=f` that is passed takes precedence). A checkpoint written before this
   change has only the flag and still raises `ValueError` without `static_potential=f`.
   `start_new_segment(..., static_potential=f)` can change it (the static propagators and the field are rebuilt when the new `Evolution_Class` is made).
@@ -381,11 +381,13 @@ psi is not copied: the manifest names the `wf_<i>_snapshot_at_time_<t>.npy` of t
 whole run folder must be kept and copied together; checkpoints written without a matching snapshot, and older ones, hold `wave_<i>.npy` instead), the baryonic
 components (`Baryons`, `NBodyGas`, `SinkNBody`; any other type raises `TypeError`), the external density and the state of the `Scribe`.
 Components are rebuilt from the attributes listed in `_save_component` / `_restore_component`; an attribute outside those lists
-is not restored (whether a gas setting outside the list matters is *unverified*). The checkpoint also holds the evaluated
-`static_potential` (`static_potential.npy`, one `N^dim` float array **in every checkpoint**, like `external_density.npy`), the class-level
-switches (in `simulation_config`) and `E_diss_sponge_total`.
-Not in the checkpoint: `baryonic_model` and `SinkNBody.E_diss_uldm_total` (a class attribute that falls back to 0 after loading, so `E_tot_cons`
-of a run with ULDM accretion jumps by the amount booked before the checkpoint when it is resumed).
+is not restored (whether a gas setting outside the list matters is *unverified*). The checkpoint also holds the class-level switches
+(in `simulation_config`), `E_diss_sponge_total` and the `SinkNBody` energy `E_diss_uldm_total` (so `E_tot_cons` continues after `resume`; absent in
+older checkpoints = 0). The evaluated `static_potential` is written **once per run** as `<run folder>/static_potential.npy` (at the first checkpoint, from
+`Evolution_Class.static_potential_field`; the user's function is not called again) and the manifest names it relative to the run folder
+(`static_potential_run_file`), like the psi snapshots, so the whole run folder must be kept. Checkpoints of the older layout (the file inside the
+checkpoint folder, key `static_potential_file`) still load. Test: `tests/other/test_checkpoint_extras.py`.
+Not in the checkpoint: `baryonic_model`.
 
 ### `Simulation_Class.from_checkpoint(path, static_potential=None, output_directory=None)`
 

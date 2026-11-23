@@ -38,7 +38,7 @@ def run_jeans(cs, t_end):
         sim = Simulation_Class(dim=3, boundaries=[(-10, 10)] * 3, N=N, total_time=t_end, h=H,
                                order_of_evolution=2, use_gravity=True, static_potential=None,
                                save_max_vals=False, m_s=2.5e-22, use_sponge=False, self_int=False)
-        x = np.array(sim.grids[0])
+        x = cp.asnumpy(sim.grids[0])
         rho = RHO0 * (1 + DELTA0 * np.cos(k * x))
         zeros = np.zeros_like(rho)
         gas = NBodyGas(simulation=sim, rho=rho, vx=zeros, vy=zeros, vz=zeros, cs=cs, gamma=5 / 3,

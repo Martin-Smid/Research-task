@@ -47,7 +47,7 @@ def run_collapse():
         sim = Simulation_Class(dim=3, boundaries=[(-10, 10)] * 3, N=N, total_time=estimate["total_time"], h=h,
                                order_of_evolution=2, use_gravity=True, static_potential=None,
                                save_max_vals=False, m_s=2.5e-22, use_sponge=False, self_int=False)
-        x, y, z = (np.array(g) for g in sim.grids)
+        x, y, z = (cp.asnumpy(g) for g in sim.grids)
         r = np.sqrt(x ** 2 + y ** 2 + z ** 2)
         rho = np.where(r < RADIUS, 1.0, 1e-3)
         rho *= MASS / (rho.sum() * sim.dV)

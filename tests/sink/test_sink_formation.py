@@ -89,7 +89,7 @@ def build(source_kind, sink_cfg, velocity=(0.0, 0.0, 0.0)):
             system = Baryons(sim, N_particles=N_PARTICLES, total_mass=MASS, init_profile="spherical_clump",
                              center=(0.0, 0.0, 0.0), radius=radius, velocity=velocity)
         else:
-            x, y, z = (np.asarray(g) for g in sim.grids)
+            x, y, z = (cp.asnumpy(g) for g in sim.grids)
             r = np.sqrt(x ** 2 + y ** 2 + z ** 2)
             rho = np.where(r < radius, 1.0, 1e-3)
             rho *= MASS / (rho.sum() * sim.dV)
@@ -240,7 +240,7 @@ def check_gas_sink():
     assert spec_error < 1.0e-12, "the energy of the gas cells did not follow their mass (specific energy changed)"
 
     removed = cp.asnumpy(first["rho_before"][0] - first["rho_after"][0])
-    grids = [np.asarray(g) for g in sim.grids]
+    grids = [cp.asnumpy(g) for g in sim.grids]
     com = np.array([(removed * g).sum() / removed.sum() for g in grids])
     com_error = np.abs(first["positions"][0] - com).max()
     print(f"f) gas sink at {first['positions'][0]}, centre of mass of the removed gas {com}, difference {com_error:.1e} kpc")

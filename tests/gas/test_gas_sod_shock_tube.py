@@ -81,7 +81,7 @@ def run_sod(n):
                            order_of_evolution=2, use_gravity=False, static_potential=None,
                            save_max_vals=False, m_s=2.5e-22, use_sponge=False, self_int=False,
                            use_units=False)
-    x = np.array(sim.grids[0]).ravel()
+    x = cp.asnumpy(sim.grids[0]).ravel()
     x = x - x.min()
     high = (x >= 0.25) & (x < 0.75)
     rho0 = np.where(high, 1.0, 0.125)

@@ -21,7 +21,7 @@ def build():
     sim = Simulation_Class(dim=3, boundaries=[(-10, 10)] * 3, N=32, total_time=0.001, h=1e-3,
                            order_of_evolution=2, use_gravity=True, static_potential=None,
                            save_max_vals=False, m_s=2.5e-22, use_sponge=False, self_int=False)
-    x, y, z = (np.array(g) for g in sim.grids)
+    x, y, z = (cp.asnumpy(g) for g in sim.grids)
     R = np.sqrt(x ** 2 + y ** 2)
     rho = np.exp(-R / 4.0) * np.exp(-np.abs(z) / 0.8) + 1e-12
     rho *= 5e10 / (rho.sum() * sim.dV)

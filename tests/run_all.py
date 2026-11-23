@@ -40,6 +40,13 @@ from test_max_values_during_run import main as test_max_values_during_run
 from test_time_step_strict import main as test_time_step_strict
 from test_self_int_default import main as test_self_int_default
 from test_output_root import main as test_output_root
+from test_checkpoint_snapshot_reuse import main as test_checkpoint_snapshot_reuse
+from test_sim_class_inputs import main as test_sim_class_inputs
+from test_sponge_energy import main as test_sponge_energy
+from test_static_potential_baryons import main as test_static_potential_baryons
+from test_checkpoint_switches import main as test_checkpoint_switches
+from test_sink_config_validation import main as test_sink_config_validation
+from test_time_step_gravity import main as test_time_step_gravity
 from test_sink_gravity_single_count import main as test_sink_gravity_single_count
 from test_sink_potential_position import main as test_sink_potential_position
 
@@ -76,6 +83,13 @@ def main():
         ("strict_time_step raises above the stability limit", test_time_step_strict),
         ("self_int is off by default", test_self_int_default),
         ("output_root, checkpoint, resume, new segment", test_output_root),
+        ("checkpoint refers to the psi snapshot (no second copy)", test_checkpoint_snapshot_reuse),
+        ("Simulation_Class inputs: errors, int params, num_steps, sponge default, CuPy grids, gaussian", test_sim_class_inputs),
+        ("sponge energy is booked in E_diss (E_tot_cons holds, resume keeps it)", test_sponge_energy),
+        ("static_potential acts on particles, sinks, gas and is stored in checkpoints", test_static_potential_baryons),
+        ("class-level switches are stored in checkpoints", test_checkpoint_switches),
+        ("sink_formation keys are validated, missing threshold warns", test_sink_config_validation),
+        ("time-step check includes gravity of the initial state", test_time_step_gravity),
     ]
 
     for name, check in checks:

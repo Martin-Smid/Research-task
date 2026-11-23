@@ -275,6 +275,10 @@ class Scribe:
         self.accessible_times.append(current_time)
         return saved_wave_files
 
+    def latest_wave_snapshot_files(self):
+        """Path of the most recent wave-function snapshot of every component (the checkpoint refers to them, see save_checkpoint)."""
+        return [paths[-1] if paths else None for paths in self.wave_values]
+
     def save_final_state(self, wave_functions, num_steps, save_every, h, total_time,
                          total_density=None):
         """

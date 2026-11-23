@@ -282,6 +282,7 @@ class Evolution_Class:
                     current_time=current_time,
                     save_every=save_every,
                     diagnostics_every=diagnostics_every,
+                    wave_snapshot_files=self.scribe.latest_wave_snapshot_files(),
                 )
                 self._last_checkpoint_step = step + 1
                                                 
@@ -351,6 +352,7 @@ class Evolution_Class:
                 current_time=self.total_time,
                 save_every=save_every,
                 diagnostics_every=diagnostics_every,
+                wave_snapshot_files=self.scribe.latest_wave_snapshot_files(),
             )
             self._last_checkpoint_step = self.num_steps
         self._finalize_evolution()

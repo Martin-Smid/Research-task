@@ -214,6 +214,17 @@ def _save_component(directory: Path, index: int, component: Any) -> dict[str, An
     }
 
 
+def _reusable_snapshot(scribe: Any, files: list[Any] | None, index: int, current_time: float) -> str | None:
+    """File name of the snapshot that already holds psi of wave `index` at current_time, or None."""
+    if not files or index >= len(files) or files[index] is None:
+        return None
+    candidate = Path(files[index])
+    same_folder = candidate.parent.resolve() == Path(scribe.snapshot_directory).resolve()
+    if candidate.is_file() and same_folder and candidate.name.endswith(f"_at_time_{float(current_time):.6f}.npy"):
+        return candidate.name
+    return None
+
+
 def save_checkpoint(
     simulation: Any,
     wave_functions: list[Any],
@@ -222,8 +233,13 @@ def save_checkpoint(
     current_time: float,
     save_every: int,
     diagnostics_every: int,
+    wave_snapshot_files: list[Any] | None = None,
 ) -> Path:
-    """Write a complete step checkpoint and atomically publish its manifest."""
+    """Write a complete step checkpoint and atomically publish its manifest.
+
+    wave_snapshot_files: per wave function, the snapshot file with the same psi at this step (or None). When it is a file in
+    the run folder written for current_time, the manifest refers to it by file name (relative to the run folder) and psi is
+    not written a second time; otherwise psi is saved as wave_<i>.npy in the checkpoint."""
     if scribe.snapshot_directory is None:
         raise ValueError("Cannot checkpoint before the output directory exists")
 
@@ -240,6 +256,12 @@ def save_checkpoint(
     try:
         waves = []
         for index, wave in enumerate(wave_functions):
+            snapshot = _reusable_snapshot(scribe, wave_snapshot_files, index, current_time)
+            if snapshot is not None:
+                metadata = _wave_metadata(wave, None)
+                metadata["snapshot"] = snapshot
+                waves.append(metadata)
+                continue
             filename = f"wave_{index}.npy"
             _save_npy(temporary_directory / filename, wave.psi)
             waves.append(_wave_metadata(wave, filename))
@@ -343,7 +365,17 @@ def _restore_wave(simulation: Any, directory: Path, data: dict[str, Any]) -> Any
     wave.omega = data.get("omega", 1)
     wave.packet_type = data.get("packet_type", "checkpoint")
     wave.packet_creator = None
-    wave.psi = cp.asarray(np.load(directory / data["file"], allow_pickle=False))
+    if data.get("snapshot"):
+        # psi is the snapshot in the run folder (directory = <run>/checkpoints/step_*)
+        psi_path = directory.parent.parent / data["snapshot"]
+        if not psi_path.is_file():
+            raise FileNotFoundError(
+                f"This checkpoint refers to the snapshot {psi_path.name}, which is not in the run folder "
+                f"{psi_path.parent}; copy the whole run folder, not only the checkpoint."
+            )
+    else:
+        psi_path = directory / data["file"]
+    wave.psi = cp.asarray(np.load(psi_path, allow_pickle=False))
     for name, value in data.get("optional", {}).items():
         setattr(wave, name, value)
     return wave

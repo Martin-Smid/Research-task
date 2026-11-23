@@ -26,7 +26,7 @@ class Diagnostics:
         )
 
         U_iso_total = 0.0
-        E_diss_total = 0.0
+        E_diss_total = float(getattr(self.simulation, 'E_diss_sponge_total', 0.0))
 
         if hasattr(self.simulation, 'baryonic_matter') and self.simulation.baryonic_matter:
             for sys in self.simulation.baryonic_matter:

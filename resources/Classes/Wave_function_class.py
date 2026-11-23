@@ -29,7 +29,7 @@ class Wave_function():
         self.means = means
         self.total_time = simulation.total_time
         self.h = simulation.h
-        self.num_steps = int(self.total_time / self.h)
+        self.num_steps = simulation.num_steps
         self.dx = simulation.dx
         self.grids = simulation.grids
         self.momenta = momenta
@@ -120,9 +120,10 @@ class Wave_function():
         
         # 2. Výpočet vzdáleností (vektorizovaně)
         # grids[dim] jsou už 3D pole, odečteme střed a umocníme
-        r_sq = (self.grids[0] - self.means[0])**2
+        grids = [cp.asnumpy(g) for g in self.grids]  # grids are CuPy arrays
+        r_sq = (grids[0] - self.means[0])**2
         for d in range(1, self.dim):
-            r_sq += (self.grids[d] - self.means[d])**2
+            r_sq += (grids[d] - self.means[d])**2
         
         r_distance = np.sqrt(r_sq)
         del r_sq # Uvolníme paměť co nejdříve
@@ -178,9 +179,10 @@ class Wave_function():
                               bounds_error=False, fill_value=0.0)
 
         # Compute r at each grid point
-        r_distance = np.zeros_like(self.grids[0])
+        grids = [cp.asnumpy(g) for g in self.grids]  # grids are CuPy arrays, psi is NumPy here
+        r_distance = np.zeros_like(grids[0])
         for dim in range(self.dim):
-            r_distance += (self.grids[dim] - self.means[dim]) ** 2
+            r_distance += (grids[dim] - self.means[dim]) ** 2
         r_distance = np.sqrt(r_distance)
 
         # Interpolate φ at each grid point
@@ -198,7 +200,8 @@ class Wave_function():
                      'total_time', 'h', 'num_steps', 'dx', 'grids', 'momenta',
                      'mass', 'h_bar_tilde', 'omega', 'packet_type', 'packet_creator',
                      'desired_soliton_mass', 'soliton_mass', 'scaling_lambda','soliton_radius','soliton_mass_radius','soliton_dynamic_mass']:
-            setattr(clone, attr, getattr(self, attr))
+            if hasattr(self, attr):  # the soliton attributes exist only for a soliton profile file
+                setattr(clone, attr, getattr(self, attr))
 
         # Now set ψ and multiplicity
         clone.psi = new_psi
@@ -226,9 +229,10 @@ class Wave_function():
         
         density = np.abs(self.psi) ** 2
         
-        r_distance = np.zeros_like(self.grids[0])
+        grids = [cp.asnumpy(g) for g in self.grids]  # grids are CuPy arrays, psi is NumPy here
+        r_distance = np.zeros_like(grids[0])
         for dim in range(self.dim):
-            r_distance += (self.grids[dim] - self.means[dim]) ** 2
+            r_distance += (grids[dim] - self.means[dim]) ** 2
         r_distance = np.sqrt(r_distance)
         
         r_flat = r_distance.flatten()
@@ -272,9 +276,10 @@ class Wave_function():
         half_max_density = max_density / 2.0
         
 
-        r_distance = np.zeros_like(self.grids[0])
+        grids = [cp.asnumpy(g) for g in self.grids]  # grids are CuPy arrays, psi is NumPy here
+        r_distance = np.zeros_like(grids[0])
         for dim in range(self.dim):
-            r_distance += (self.grids[dim] - self.means[dim]) ** 2
+            r_distance += (grids[dim] - self.means[dim]) ** 2
         r_distance = np.sqrt(r_distance)
         
 

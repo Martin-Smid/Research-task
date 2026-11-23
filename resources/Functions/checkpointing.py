@@ -82,8 +82,19 @@ def _save_npz(path: Path, **arrays: Any) -> None:
         np.savez(handle, **cpu_arrays)
 
 
+# switches that are plain attributes (not constructor arguments); stored so that resume keeps the physics
+SIMULATION_SWITCHES = ("sink_accretion", "sink_accretion_uldm", "sink_merging", "sink_merge_radius",
+                       "baryon_time_centered_force", "strict_time_step")
+SINK_CLASS_ATTRIBUTES = ("bondi_local", "uldm_cross_section_scale")      # attributes of the SinkNBody class
+
+
 def simulation_config(simulation: Any) -> dict[str, Any]:
+    from resources.Classes.Nbody_classes.Sink_N_Body import SinkNBody      # local import, as in _restore_component
     return {
+        "class_switches": {
+            "simulation": {name: getattr(simulation, name) for name in SIMULATION_SWITCHES},
+            "sink_class": {name: getattr(SinkNBody, name) for name in SINK_CLASS_ATTRIBUTES},
+        },
         "dim": simulation.dim,
         "boundaries": simulation.boundaries,
         "N": simulation.N,
@@ -279,6 +290,12 @@ def save_checkpoint(
                 simulation.external_density,
             )
 
+        static_potential_file = None
+        if simulation.static_potential is not None:
+            # the evaluated field (time independent), so that from_checkpoint needs no function
+            static_potential_file = "static_potential.npy"
+            _save_npy(temporary_directory / static_potential_file, simulation.static_potential(simulation))
+
         manifest = {
             "schema_version": SCHEMA_VERSION,
             "current_step": int(current_step),
@@ -289,6 +306,8 @@ def save_checkpoint(
             "waves": waves,
             "components": components,
             "external_density_file": external_density_file,
+            "static_potential_file": static_potential_file,
+            "E_diss_sponge_total": float(getattr(simulation, "E_diss_sponge_total", 0.0)),
             "scribe": {
                 "accessible_times": scribe.accessible_times,
                 "wave_values": scribe.wave_values,
@@ -481,6 +500,11 @@ def load_checkpoint(
         )
 
     config = manifest["simulation_config"]
+    static_file = manifest.get("static_potential_file")
+    if config["has_static_potential"] and static_potential is None and static_file is not None:
+        # the stored field replaces the function; a function passed by the user takes precedence
+        field = cp.asarray(np.load(manifest_path.parent / static_file, allow_pickle=False))
+        static_potential = lambda simulation: field
     if config["has_static_potential"] and static_potential is None:
         raise ValueError(
             "This checkpoint used a static potential. Pass static_potential=... "
@@ -525,6 +549,13 @@ def load_checkpoint(
             np.load(directory / external_file, allow_pickle=False)
         )
     simulation.overwrite_density = bool(config["overwrite_density"])
+    from resources.Classes.Nbody_classes.Sink_N_Body import SinkNBody
+    switches = config.get("class_switches", {})       # absent in older checkpoints: the class defaults stay
+    for name, value in switches.get("simulation", {}).items():
+        setattr(simulation, name, value)
+    for name, value in switches.get("sink_class", {}).items():
+        setattr(SinkNBody, name, value)
+    simulation.E_diss_sponge_total = float(manifest.get("E_diss_sponge_total", 0.0))  # absent in older checkpoints
     if config.get("spin") is not None:
         simulation.spin = config["spin"]
     simulation.wave_vector_seeds = list(config.get("wave_vector_seeds", []))

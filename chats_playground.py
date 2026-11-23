@@ -175,7 +175,7 @@ def _add_baryons(simulation: Simulation_Class) -> Baryons:
 
 
 def _add_gas(simulation: Simulation_Class) -> NBodyGas:
-    x, y, z = (np.asarray(grid) for grid in simulation.grids)
+    x, y, z = (cp.asnumpy(grid) for grid in simulation.grids)
     radius_squared = x * x + y * y + z * z
     rho = np.exp(-0.5 * radius_squared / 2.5**2) + 1.0e-12
     rho *= 2.0e5 / (rho.sum() * simulation.dV)

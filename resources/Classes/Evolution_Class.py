@@ -38,6 +38,12 @@ class Evolution_Class:
         self.order = order
         self.num_wave_functions = 0
 
+        # static_potential is time independent: evaluated once. psi gets it through static_propagators (kick), baryons through
+        # _baryon_environment (added to the environment potential their forces are made from).
+        self.static_potential_field = None
+        if simulation.static_potential is not None:
+            self.static_potential_field = cp.real(cp.asarray(simulation.static_potential(simulation)))
+
         # Energy tracking (computation, not storage)
         self.last_kinetic_energy = 0
         self.last_potential_energy = 0
@@ -57,6 +63,7 @@ class Evolution_Class:
         self.sink_source = 'both'  #  'baryons', 'gas', or 'both'
         self._sink_k_cache = None  # (k2, k, mask0): fixed by the grid
         self._sink_soft_cache = {}  # Gaussian smoothing factors by softening length
+        self._sponge_k2 = None  # |k|^2 on the grid, for the sponge energy bookkeeping
 
         #values for checking conservations within gas
         self._ref_mass = None
@@ -401,6 +408,7 @@ class Evolution_Class:
             if gravity_fields is None:
                 gravity_fields = self._compute_gravity_fields(total_density)
             phi_environment, phi_sink = gravity_fields
+            phi_environment = self._baryon_environment(phi_environment)
             phi_total = phi_environment + phi_sink
 
             forces_environment = self._sink_environment_forces(phi_environment)
@@ -462,6 +470,7 @@ class Evolution_Class:
         if wave_functions:
             self._drift_all_wave_functions(wave_functions)
         phi_environment, phi_sink = self._compute_gravity_fields(self._compute_total_density(wave_functions))
+        phi_environment = self._baryon_environment(phi_environment)
         end_total = self.propagator.compute_force_grids_from_potential(phi_environment + phi_sink)
         end_environment = self._sink_environment_forces(phi_environment)
         for s, (positions, velocities) in zip(systems, saved):
@@ -500,6 +509,7 @@ class Evolution_Class:
                     if gravity_fields is None:
                         gravity_fields = self._compute_gravity_fields(total_density)
                     phi_environment, phi_sink = gravity_fields
+                    phi_environment = self._baryon_environment(phi_environment)
                     phi_total = phi_environment + phi_sink
 
                     forces_environment = self._sink_environment_forces(phi_environment)
@@ -555,6 +565,7 @@ class Evolution_Class:
                     if gravity_fields is None:
                         gravity_fields = self._compute_gravity_fields(total_density)
                     phi_environment, phi_sink = gravity_fields
+                    phi_environment = self._baryon_environment(phi_environment)
                     phi_total = phi_environment + phi_sink
 
                     forces_environment = self._sink_environment_forces(phi_environment)
@@ -590,6 +601,12 @@ class Evolution_Class:
             return None
         return self.propagator.compute_force_grids_from_potential(phi_environment)
 
+    def _baryon_environment(self, phi_environment):
+        """Environment potential for the forces on baryons: gravity + static_potential (psi gets the latter separately)."""
+        if self.static_potential_field is None:
+            return phi_environment
+        return phi_environment + self.static_potential_field
+
     def _compute_gravity_fields(self, total_density):
         """Fresh fields for one stage; never cached across drifts or accretion."""
         return (self.propagator.compute_gravity_potential(total_density),
@@ -624,8 +641,47 @@ class Evolution_Class:
 
             wf.psi *= full_propagator * bh_propagator
 
+        if getattr(self.simulation, "sponge_potential", None) is not None:
+            self._book_sponge_energy(wave_functions, dt_step, total_density, gravity_potential)
+
         return gravity_potential, phi_sink
 
+    def _book_sponge_energy(self, wave_functions, dt, total_density, gravity_potential):
+        """Add the energy that the sponge removed from psi in this kick to simulation.E_diss_sponge_total.
+
+        The sponge is the factor d = exp(dt Im(V_s) / h_bar_tilde) <= 1 inside the kick propagator; it commutes with the other
+        factors, so psi / d is the state without the sponge and the booked energy is E(psi / d) - E(psi), with E = K + W as
+        logged in E_total. psi is not changed. Without sinks, only the changed parts are evaluated: K by one FFT pair per wave
+        function, W = 1/2 int rho phi[rho] (+ cross terms) from the density change delta = rho(psi / d) - rho(psi) with
+        W(rho_u) - W(rho_p) = int delta phi[rho_u] - 1/2 int delta phi[delta] (rho_u is the density before the damping)."""
+        sim = self.simulation
+        damping = cp.exp(dt * cp.imag(sim.sponge_potential).astype(cp.float64) / sim.h_bar_tilde)
+        if any(self.diagnostics._is_sink_system(b) for b in sim.baryonic_matter):
+            e_after = self._grid_energy(wave_functions)
+            damped = [wf.psi for wf in wave_functions]
+            for wf in wave_functions:
+                wf.psi = wf.psi / damping
+            e_before = self._grid_energy(wave_functions)
+            for wf, psi in zip(wave_functions, damped):
+                wf.psi = psi
+            sim.E_diss_sponge_total += e_before - e_after
+            return
+
+        if self._sponge_k2 is None:
+            self._sponge_k2 = sum(k * k for k in sim.k_space)
+        dV = float(sim.dV)
+        delta = cp.zeros_like(total_density)
+        dK = 0.0
+        for wf in wave_functions:
+            rho = cp.abs(wf.psi) ** 2
+            delta += rho / damping ** 2 - rho
+            k_after = cp.sum(self._sponge_k2 * cp.abs(cp.fft.fftn(wf.psi)) ** 2)
+            k_before = cp.sum(self._sponge_k2 * cp.abs(cp.fft.fftn(wf.psi / damping)) ** 2)
+            dK += float(k_before - k_after) * 0.5 * sim.h_bar_tilde ** 2 * dV / self._sponge_k2.size
+        dW = cp.sum(delta * gravity_potential) - 0.5 * cp.sum(delta * self.propagator.compute_gravity_potential(delta))
+        if self.static_potential_field is not None:
+            dW = dW + cp.sum(delta * self.static_potential_field)
+        sim.E_diss_sponge_total += dK + float(dW) * dV
 
     def _drift_all_wave_functions(self, wave_functions, time_factor_key='full'):
         """Apply drift step to all wave functions."""
@@ -1214,7 +1270,7 @@ class Evolution_Class:
         """Give gas the potential its drift uses (so its gravity work matches its mass flux) and a
         way to refresh it after the gas density has changed (so the potential is not frozen)."""
         def potential_update(d_rho):
-            phi = self.propagator.compute_gravity_potential(total_density + d_rho) + phi_sink
+            phi = self._baryon_environment(self.propagator.compute_gravity_potential(total_density + d_rho)) + phi_sink
             return self.propagator.compute_force_grids_from_potential(phi), phi
 
         for sys in self.simulation.baryonic_matter:

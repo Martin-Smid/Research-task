@@ -78,7 +78,7 @@ class BaryonicMatter_Class:
 
     def create_hernquist_profile(self):
         """Create Hernquist density profile."""
-        x, y, z = [np.asarray(g) for g in self.grids]
+        x, y, z = [cp.asnumpy(g) for g in self.grids]
         r = np.sqrt(x ** 2 + y ** 2 + z ** 2)
         r[r == 0] = 1e-12
 
@@ -111,7 +111,7 @@ class BaryonicMatter_Class:
         eq: 2) and 5)
         """
 
-        x, y, z = [np.asarray(g) for g in self.grids]
+        x, y, z = [cp.asnumpy(g) for g in self.grids]
         r = np.sqrt(x ** 2 + y ** 2 + z ** 2)
 
         # avoids division by 0
@@ -128,7 +128,7 @@ class BaryonicMatter_Class:
 
     def create_two_clump_profile(self):
         """Create two Hernquist clumps to collide"""
-        x, y, z = [np.asarray(g) for g in self.grids]
+        x, y, z = [cp.asnumpy(g) for g in self.grids]
 
         # Get box center
         cx = 0.5 * (self.simulation.boundaries[0][0] + self.simulation.boundaries[0][1])

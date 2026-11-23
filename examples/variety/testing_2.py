@@ -7,6 +7,7 @@ from resources.Classes.Wave_vector_class import Wave_vector_class
 from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
 from datetime import datetime
 import os
+import cupy as cp
 import numpy as np
 
 
@@ -102,10 +103,10 @@ x_index = (sim.grids[0].shape[0] // 2)
 y_index = (sim.grids[1].shape[0] //2)
 z_index = (sim.grids[2].shape[0] //2)
 # For the YZ plane plotting
-y_mesh_2d, z_mesh_2d = np.meshgrid(sim.grids[1][0,:,0], sim.grids[2][0,0,:])
-x_mesh_2d, z_mesh_2d = np.meshgrid(sim.grids[0][:,0,0], sim.grids[2][0,0,:])
+y_mesh_2d, z_mesh_2d = np.meshgrid(cp.asnumpy(sim.grids[1][0,:,0]), cp.asnumpy(sim.grids[2][0,0,:]))
+x_mesh_2d, z_mesh_2d = np.meshgrid(cp.asnumpy(sim.grids[0][:,0,0]), cp.asnumpy(sim.grids[2][0,0,:]))
 plt.figure(figsize=(8, 6))
-x_mesh_2d, y_mesh_2d = np.meshgrid(sim.grids[0][:,0,0], sim.grids[1][0,:,0])
+x_mesh_2d, y_mesh_2d = np.meshgrid(cp.asnumpy(sim.grids[0][:,0,0]), cp.asnumpy(sim.grids[1][0,:,0]))
 save_dir = f"resources/data/sim_N{sim.N}_{current_date}"
 if not os.path.exists(save_dir):
     os.makedirs(save_dir)  # This will create all intermediate directories as needed

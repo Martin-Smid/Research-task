@@ -80,9 +80,11 @@ class TypeMismatchError(Exception):
         tb = traceback.extract_stack()[-2]  # Get traceback info
         self.file = tb.filename
         self.line = tb.lineno
-        self.message = (f"Type Error: Expected '{expected_type.__name__}' for argument '{arg_name}', "
+        expected_name = (" or ".join(t.__name__ for t in expected_type) if isinstance(expected_type, tuple)
+                         else expected_type.__name__)
+        self.message = (f"Type Error: Expected '{expected_name}' for argument '{arg_name}', "
                         f"but got '{actual_type.__name__}' instead.\n"
-                        f"Exiting with status 0. Raised in function '{func_name}' "
+                        f"Raised in function '{func_name}' "
                         f"from file '{self.file}'.")
 
         super().__init__(self.message)

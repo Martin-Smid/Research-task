@@ -74,7 +74,7 @@ sim.add_baryons(bulge)
 
 N = sim.N
 x, y, z = sim.grids  # your coordinate grids
-x = np.array(x); y = np.array(y); z = np.array(z)
+x = cp.asnumpy(x); y = cp.asnumpy(y); z = cp.asnumpy(z)
 
 rho0 = 1.0 / (sim.dV * (N**sim.dim))
 A = 200.0 * rho0
@@ -153,10 +153,10 @@ x_index = (sim.grids[0].shape[0] // 2)
 y_index = (sim.grids[1].shape[0] //2)
 z_index = (sim.grids[2].shape[0] //2)
 # For the YZ plane plotting
-y_mesh_2d, z_mesh_2d = np.meshgrid(sim.grids[1][0,:,0], sim.grids[2][0,0,:])
-x_mesh_2d, z_mesh_2d = np.meshgrid(sim.grids[0][:,0,0], sim.grids[2][0,0,:])
+y_mesh_2d, z_mesh_2d = np.meshgrid(cp.asnumpy(sim.grids[1][0,:,0]), cp.asnumpy(sim.grids[2][0,0,:]))
+x_mesh_2d, z_mesh_2d = np.meshgrid(cp.asnumpy(sim.grids[0][:,0,0]), cp.asnumpy(sim.grids[2][0,0,:]))
 plt.figure(figsize=(8, 6))
-x_mesh_2d, y_mesh_2d = np.meshgrid(sim.grids[0][:,0,0], sim.grids[1][0,:,0])
+x_mesh_2d, y_mesh_2d = np.meshgrid(cp.asnumpy(sim.grids[0][:,0,0]), cp.asnumpy(sim.grids[1][0,:,0]))
 for time in sim.accessible_times:
 
     wave_values = cp.asnumpy(abs(sim.get_wave_function_at_time(time)) ** 2)

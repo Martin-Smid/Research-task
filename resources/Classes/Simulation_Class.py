@@ -9,6 +9,7 @@ from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
 from resources.Classes.Nbody_classes.Sink_N_Body import SinkNBody
 import functools
 import sys
+import warnings
 import inspect
 from itertools import chain
 import numpy as np
@@ -20,6 +21,10 @@ import os
 
 
 #np.random.seed(1)
+
+# accepted for m_s, sponge_V0 and a_s (converted to float in __init__)
+_NUMBER = (int, float, np.integer, np.floating)
+
 
 def parameter_check(*types):
     def decorator(func):
@@ -48,8 +53,7 @@ def parameter_check(*types):
                 if "missing a required argument" in error_msg:
                     # Extract the argument name from the error message
                     arg_name = error_msg.split("'")[1]
-                    print(MissingArgumentError(arg_name, func.__name__))
-                    sys.exit(0)
+                    raise MissingArgumentError(arg_name, func.__name__)
                 raise  # Re-raise if it's a different TypeError
 
             # Skip 'self' in type checking if it's a method
@@ -58,22 +62,18 @@ def parameter_check(*types):
             # Check each parameter against its expected type
             for i, param_name in enumerate(params_to_check):
                 if param_name not in arg_dict:
-                    print(MissingArgumentError(param_name, func.__name__))
-                    sys.exit(0)
+                    raise MissingArgumentError(param_name, func.__name__)
 
                 param_value = arg_dict[param_name]
                 expected_type = types[i]
 
                 if not isinstance(param_value, expected_type):
-                    # Use the new TypeMismatchError
-                    error = TypeMismatchError(
+                    raise TypeMismatchError(
                         param_name,
                         expected_type,
                         type(param_value),
                         func.__name__
                     )
-                    print(error)
-                    sys.exit(0)
 
             return func(*args, **kwargs)
 
@@ -107,8 +107,8 @@ class Simulation_Class:
     # set the flag before evolve().
     baryon_time_centered_force = False
 
-    @parameter_check(int, list, int, (int, float), (int, float),int, float, float,bool, bool, object, (str, type(None)), bool,(type(None),dict), dict,bool,bool,float,str)
-    def __init__(self, dim, boundaries, N, total_time, h,order_of_evolution = 2, m_s=2.5e-22, sponge_V0 =0.6 ,use_sponge=True, use_gravity=True,
+    @parameter_check(int, list, int, (int, float), (int, float),int, _NUMBER, _NUMBER,bool, bool, object, (str, type(None)), bool,(type(None),dict), dict,bool,bool,_NUMBER,str)
+    def __init__(self, dim, boundaries, N, total_time, h,order_of_evolution = 2, m_s=2.5e-22, sponge_V0 =0.6 ,use_sponge=False, use_gravity=True,
                  static_potential=None, baryonic_model = None, save_max_vals=False, sink_formation=None,
                  sim_units={"dUnits": "kpc", "tUnits": "Gyr", "mUnits": "Msun", "eUnits": "eV"},use_units=True,self_int=False,a_s=-10e-80,output_root="resources/data"):
         """
@@ -136,7 +136,12 @@ class Simulation_Class:
         self.N = N
         self.total_time = total_time
         self.h = h
-        self.num_steps = int(self.total_time / self.h)
+        steps_float = self.total_time / self.h
+        self.num_steps = int(round(steps_float))
+        if not np.isclose(steps_float, self.num_steps, rtol=0.0, atol=1e-10):
+            self.num_steps = int(steps_float)  # not a multiple of h: truncate as before, but say so
+            warnings.warn(f"total_time is not a multiple of h (total_time / h = {steps_float}): the run will have {self.num_steps} steps "
+                          f"and end at t = {self.num_steps * self.h}, before total_time = {self.total_time}")
         self.order_of_evolution = order_of_evolution
 
         if order_of_evolution not in (2, 4, 6):
@@ -156,9 +161,10 @@ class Simulation_Class:
         self.dx, self.grids = self.unpack_boundaries()
 
         # initialize sponge potential
-        self.use_sponge = use_sponge
-        self.sponge_V0 = float(sponge_V0)
+        self._use_sponge = use_sponge       # properties below: assigning later rebuilds the sponge potential
+        self._sponge_V0 = float(sponge_V0)
         self.sponge_potential = self._build_sponge_potential()
+        self.E_diss_sponge_total = 0.0  # energy removed from psi by the sponge (Evolution_Class._book_sponge_energy)
 
         # Initialize k-space for Fourier methods
         self.k_space = self.create_k_space()
@@ -187,7 +193,7 @@ class Simulation_Class:
 
 
         self.use_self_int =self_int
-        self.a_s = a_s
+        self.a_s = float(a_s)
 
         self.baryonic_matter = []
 
@@ -206,6 +212,8 @@ class Simulation_Class:
         self.external_density = None
         self.overwrite_density = False
 
+        if sink_formation is not None:
+            self._validate_sink_config(sink_formation)
         self._sink_cfg = None if sink_formation is None else dict(sink_formation) #configuration for sink particles
         self.is_restart = False
         self.current_step = 0
@@ -217,6 +225,24 @@ class Simulation_Class:
         self._source_time = None
         self._run_parameter_changes = {}
         
+    @property
+    def use_sponge(self):
+        return self._use_sponge
+
+    @use_sponge.setter
+    def use_sponge(self, value):
+        self._use_sponge = bool(value)
+        self.sponge_potential = self._build_sponge_potential()
+
+    @property
+    def sponge_V0(self):
+        return self._sponge_V0
+
+    @sponge_V0.setter
+    def sponge_V0(self, value):
+        self._sponge_V0 = float(value)
+        self.sponge_potential = self._build_sponge_potential()
+
     def setup_units(self, sim_units, m_s):
         """
         Setup physical units for the simulation.
@@ -237,7 +263,7 @@ class Simulation_Class:
         # Mass of the particle
 
 
-        self.m_s = m_s
+        self.m_s = float(m_s)
         self.mass_s = (m_s * self.eUnits_unit / constants.c ** 2).to(f"{self.mUnits}").value
         self.c = constants.c.to(f"{self.dUnits}/{self.tUnits}").value
         self.G = constants.G.to(f"{self.dUnits}3/({self.mUnits} {self.tUnits}2)").value
@@ -291,7 +317,8 @@ class Simulation_Class:
             grids.append(np.linspace(a, b, self.N, endpoint=False))
 
         # Generate multidimensional grids
-        mesh = np.meshgrid(*grids, indexing="ij")
+        # built with NumPy (same values as before), then moved to the GPU once
+        mesh = [cp.asarray(g) for g in np.meshgrid(*grids, indexing="ij")]
         return dx_values, mesh
 
     def create_k_space(self):
@@ -376,15 +403,18 @@ class Simulation_Class:
         if self.use_units:
             self.calculate_physical_units()
 
-        if not self.check_time_step_restriction():
-            return
-
         self.propagator = Propagator_Class(self)
         self.evolution = Evolution_Class(self, self.propagator, order=self.order_of_evolution)
+        if not self.wave_functions:
+            # the check protects the propagation of psi; gas has its own CFL substeps and particles are not checked
+            print("No wave function: the psi time-step check is skipped.")
+        elif not self.check_time_step_restriction():    # needs the propagator: it includes the gravity of the initial state
+            return
         if self._sink_cfg is not None:
             try:
                 # --- NEW: resolve auto-thresholds before passing to Evolution
                 self._sink_cfg = self._resolve_sink_thresholds(dict(self._sink_cfg))
+                self._warn_if_no_sink_threshold(self._sink_cfg)
                 self.evolution.enable_sink_particle_formation(**self._sink_cfg)
             except TypeError as e:
                 raise TypeError(
@@ -399,14 +429,16 @@ class Simulation_Class:
 
 
 
-    def evolve(self, save_every=1, start_step=0, diagnostics_every=3):
+    def evolve(self, save_every=None, start_step=0, diagnostics_every=3):
         """
         Start the evolution process.
 
         Parameters:
-            save_every (int): How often to save the wave function during evolution
+            save_every (int): Snapshot every this many steps; None (default) = max(1, num_steps // 5), about 5 snapshots
             diagnostics_every (int): How often to compute and log energies
         """
+        if save_every is None:
+            save_every = max(1, self.num_steps // 5)
         self.initialize_simulation()
 
         final_wave_functions = self.evolution.evolve(
@@ -564,8 +596,8 @@ class Simulation_Class:
         attribute_names = {
             "use_gravity": "use_gravity",
             "static_potential": "static_potential",
-            "use_sponge": "use_sponge",
-            "sponge_V0": "sponge_V0",
+            "use_sponge": "_use_sponge",         # private names: the sponge is rebuilt once below
+            "sponge_V0": "_sponge_V0",
             "save_max_vals": "save_max_vals",
             "self_int": "use_self_int",
             "a_s": "a_s",
@@ -575,13 +607,14 @@ class Simulation_Class:
             if public_name in changes:
                 value = changes.pop(public_name)
                 if public_name == "sink_formation" and value is not None:
+                    self._validate_sink_config(value)
                     value = dict(value)
                 setattr(self, attribute_name, value)
 
         self.h = new_h
         self.total_time = new_num_steps * new_h
         self.num_steps = new_num_steps
-        self.sponge_V0 = float(self.sponge_V0)
+        self._sponge_V0 = float(self._sponge_V0)
         self.sponge_potential = self._build_sponge_potential()
         for wave in self.wave_functions:
             wave.h = self.h
@@ -642,7 +675,9 @@ class Simulation_Class:
         Check if the time step satisfies the stability criteria.
 
         Returns:
-            bool: always True; a too large time step only prints a warning (raises ValueError if sim.strict_time_step)
+            bool: always True; a too large time step only prints a warning (raises ValueError if sim.strict_time_step).
+            The potential term uses the initial state: max|gravity + static potential| once the evolution exists (initialize_simulation),
+            only the static potential when called before.
         """
         # Get the minimum Δx (most restrictive)
         min_dx = min(self.dx)
@@ -655,6 +690,17 @@ class Simulation_Class:
             phi_max = np.abs(potential_values).max()
         else:
             phi_max = 1e-10  # Small value if no potential is set
+
+        if self.evolution is not None and self.use_gravity:
+            # initial state only (the potential grows during a collapse): gravity of psi and baryons (not the sinks) + static potential
+            for wf in self.wave_functions:
+                wf.psi = cp.asarray(wf.psi)      # as Evolution_Class.evolve does anyway; the density needs a CuPy psi
+            # the analytic sink potential is left out: its softened peak is huge and does not limit the psi step
+            phi_total = self.evolution.propagator.compute_gravity_potential(
+                self.evolution._compute_total_density(self.wave_functions))
+            if self.evolution.static_potential_field is not None:
+                phi_total = phi_total + self.evolution.static_potential_field
+            phi_max = max(float(cp.abs(phi_total).max()), float(phi_max))
 
         # Avoid division by zero
         if phi_max < 1e-10:
@@ -695,7 +741,7 @@ class Simulation_Class:
         V_s(r) = -i/2 * V0 * [ 2 + tanh((r - rs)/δ) - tanh(rs/δ) ] * Θ(r - rp).
         used to avoid spurious reheating from reflected waves emitted by soliton mergers
         carrying mass and energy toward box boundaries """
-        if not self.use_sponge:
+        if not self._use_sponge:
             return None
 
 
@@ -795,6 +841,7 @@ class Simulation_Class:
              source='baryons'  # Only create sinks from baryonic particles
          )
         """
+        self._validate_sink_config(cfg)
         if getattr(self, "_sink_cfg", None) is None:
             self._sink_cfg = dict(cfg)
         else:
@@ -812,6 +859,38 @@ class Simulation_Class:
                     f"Expected keys: density_threshold, consecutive_steps, check_interval, source. "
                     f"Update Evolution_Class.enable_sink_particle_formation signature accordingly."
                 ) from e
+
+    # sink_formation keys that Evolution_Class.enable_sink_particle_formation reads from **kwargs or Simulation_Class reads itself
+    _SINK_EXTRA_KEYS = ("baryon_sigma_floor", "baryon_NJ", "gas_NJ", "gas_cs_floor", "gas_cs_truelove", "gas_mode",
+                        "merge_r_cells", "merge_interval")
+
+    @classmethod
+    def _validate_sink_config(cls, cfg):
+        """Raise ValueError for a key that sink formation does not know (a typo would otherwise be ignored silently)."""
+        import difflib
+        parameters = inspect.signature(Evolution_Class.enable_sink_particle_formation).parameters
+        allowed = [name for name, p in parameters.items() if name != "self" and p.kind is not inspect.Parameter.VAR_KEYWORD]
+        allowed += list(cls._SINK_EXTRA_KEYS)
+        for key in cfg:
+            if key not in allowed:
+                close = difflib.get_close_matches(str(key), allowed, n=1)
+                hint = f" Did you mean '{close[0]}'?" if close else ""
+                raise ValueError(f"Unknown sink_formation key '{key}'.{hint} Valid keys: {', '.join(sorted(allowed))}")
+
+    def _warn_if_no_sink_threshold(self, cfg):
+        """Print a loud warning when no density threshold was given or could be resolved (sinks would never form)."""
+        if cfg.get("density_threshold") is not None or cfg.get("gas_density_threshold") is not None or cfg.get("dynamic_threshold"):
+            return
+        source = cfg.get("source", "both")
+        reasons = []
+        if source in ("gas", "both") and self._get_first_gas_system() is None:
+            reasons.append("source includes gas but no NBodyGas was added")
+        if source in ("baryons", "both") and cfg.get("baryon_sigma_floor") is None:
+            reasons.append("the baryon threshold needs baryon_sigma_floor (or density_threshold)")
+        print("!" * 78)
+        print("WARNING: sink_formation has no density threshold: sinks will never form. "
+              + "; ".join(reasons) + ". Set density_threshold or dynamic_threshold=True.")
+        print("!" * 78)
 
     def _min_dx(self) -> float:
         return float(min(self.dx))

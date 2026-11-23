@@ -46,14 +46,14 @@ class Packet():
         if self.grids is None or len(self.grids) != self.dim:
             raise ValueError("Grids must be provided for each dimension.")
     def return_blank(self):
-        return np.zeros_like(np.asarray(self.grids[0]), dtype=np.complex128)
+        return np.zeros(self.grids[0].shape, dtype=np.complex128)
     
     def compute_momentum_propagator(self):
         """Compute the kinetic propagator based on Fourier space components."""
         # Use single-precision floats to save memory
         momenta = [
             1j * np.array((momentum / self.h_bar_tilde) * grid , dtype=np.float32)
-            for momentum, grid in zip(self.momenta, self.grids)]
+            for momentum, grid in zip(self.momenta, [cp.asnumpy(g) for g in self.grids])]
         summed_momenta = np.zeros_like(momenta[0])
         for momentum in momenta:
             summed_momenta += momentum
@@ -131,9 +131,10 @@ class Packet():
         st_deviations_arr = np.array(self.st_deviations)
         # Stack grids for proper broadcasting
         # grids_stacked = np.stack(self.grids, axis=0)
-        psi_0 = np.ones_like(self.grids[0])
+        psi_0 = cp.ones_like(self.grids[0])
         for i in range(len(self.grids)):
             psi_0 *= gaussian_packet(self.grids[i], means_arr[i], st_deviations_arr[i])
+        psi_0 = cp.asnumpy(psi_0)  # the initial psi is a NumPy array (moved to the GPU in Evolution_Class.evolve)
 
         dx_total = np.prod(np.array(self.dx))  # Total grid spacing in all dimensions
         # psi_0 = normalize_wavefunction(psi_0, dx_total)
@@ -161,9 +162,10 @@ class Packet():
                               bounds_error=False, fill_value=0.0)
 
         # Compute r at each grid point
-        r_distance = np.zeros_like(self.grids[0])
+        grids = [cp.asnumpy(g) for g in self.grids]
+        r_distance = np.zeros_like(grids[0])
         for dim in range(self.dim):
-            r_distance += (self.grids[dim] - self.means[dim]) ** 2
+            r_distance += (grids[dim] - self.means[dim]) ** 2
         r_distance = np.sqrt(r_distance)
 
         # Interpolate φ at each grid point

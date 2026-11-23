@@ -1,3 +1,4 @@
+import cupy as cp
 import numpy as np
 import matplotlib.pyplot as plt
 
@@ -76,7 +77,7 @@ bulge = Baryons(
 # -------------------------
 N = sim.N
 x, y, z = sim.grids
-x = np.array(x); y = np.array(y); z = np.array(z)
+x = cp.asnumpy(x); y = cp.asnumpy(y); z = cp.asnumpy(z)
 
 R = np.sqrt(x**2 + y**2)          # cylindrical radius
 Z = np.abs(z)

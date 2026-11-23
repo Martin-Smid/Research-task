@@ -8,6 +8,7 @@ from resources.Classes.Wave_vector_class import Wave_vector_class
 from resources.Classes.Nbody_classes.Baryonic_N_body import Baryons
 from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
 
+import cupy as cp
 import numpy as np
 
 # ---- helpers ---------------------------------------------------------------
@@ -21,7 +22,7 @@ def make_gaussian_gas_density(sim, Mgas_target, sigma_kpc=1.5, floor=1e-30, cent
     - background_frac controls a tiny uniform background mass fraction (avoid true vacuum).
     """
     x, y, z = sim.grids
-    x = np.array(x); y = np.array(y); z = np.array(z)
+    x = cp.asnumpy(x); y = cp.asnumpy(y); z = cp.asnumpy(z)
 
     cx, cy, cz = center
     r2 = (x - cx)**2 + (y - cy)**2 + (z - cz)**2
@@ -44,7 +45,7 @@ def add_solid_body_rotation(sim, rho, vphi0=30.0, r0=3.0, center=(0.0, 0.0, 0.0)
     Returns vx, vy, vz arrays in kpc/Gyr.
     """
     x, y, z = sim.grids
-    x = np.array(x); y = np.array(y); z = np.array(z)
+    x = cp.asnumpy(x); y = cp.asnumpy(y); z = cp.asnumpy(z)
 
     cx, cy, cz = center
     X = x - cx
@@ -68,6 +69,7 @@ sim = Simulation_Class(
     total_time=0.1,
     h=1e-3,
     use_gravity=True,
+    use_sponge=True,  # the default is False now; keep the old behaviour of this example
 )
 
 

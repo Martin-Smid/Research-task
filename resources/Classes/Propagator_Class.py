@@ -28,11 +28,23 @@ class Propagator_Class:
         self.h_bar = simulation.h_bar
         self.h_bar_tilde = self.simulation.h_bar_tilde
         self._a_s_code = None  # (a_s in cm, a_s in code length units)
-        # Fixed grid: retain the original division order in every Poisson solve.
-        k_squared = sum(k ** 2 for k in self.k_space)
+        # Real FFTs: only the half spectrum (last axis N // 2 + 1) is stored and transformed.
+        half = self.N // 2 + 1
+        k_half = [k[..., :half] for k in self.k_space]
+        k_squared = sum(k ** 2 for k in k_half)
         self._poisson_zero = k_squared == 0
         k_squared[self._poisson_zero] = 1.0
         self._poisson_denominator = k_squared.astype(cp.complex128)
+        # -1j k_j of the half spectrum for the force grids; the Nyquist wavenumber of the derivative axis is zero (even N),
+        # as the real part of the full complex transform has it
+        self._force_k = []
+        for j in range(self.dim):
+            minus_i_k = (-1j) * k_half[j]
+            if self.N % 2 == 0:
+                index = [slice(None)] * self.dim
+                index[j] = self.N // 2
+                minus_i_k[tuple(index)] = 0.0
+            self._force_k.append(minus_i_k)
         if not self.simulation.use_units:
             self.h_bar_tilde = 1
             self.h_bar = 1
@@ -178,7 +190,7 @@ class Propagator_Class:
 
     def solve_poisson(self, density, use_external=True):
         """
-        Periodic Poisson solver: Phi_k = -4 pi G (rho - mean)_k / k^2, zero mode set to 0 (Phi has zero mean).
+        Periodic Poisson solver (real FFT): Phi_k = -4 pi G (rho - mean)_k / k^2, zero mode set to 0 (Phi has zero mean).
 
         Returns:
             cp.ndarray: float64, same shape as density. With overwrite_density (add_external_density) the argument is
@@ -187,12 +199,11 @@ class Propagator_Class:
         if use_external and self.simulation.overwrite_density:
             density = self.simulation.external_density
 
-        density_k = cp.fft.fftn((density - cp.mean(density)).astype(cp.complex128))
+        density_k = cp.fft.rfftn((density - cp.mean(density)).astype(cp.float64))
         potential_k = (-4 * cp.pi * self.G * density_k) / self._poisson_denominator
         potential_k[self._poisson_zero] = 0.0
 
-        potential = cp.fft.ifftn(potential_k).real.astype(cp.float64)
-        return potential
+        return cp.fft.irfftn(potential_k, s=density.shape)
 
     def compute_force_grids_from_potential(self, potential):
         """
@@ -201,9 +212,9 @@ class Propagator_Class:
         Returns:
             tuple: (Fx, Fy, Fz) float64 grids; components with index >= dim are zero arrays
         """
-        Phi_k = cp.fft.fftn(potential.astype(cp.complex128))
+        Phi_k = cp.fft.rfftn(potential.astype(cp.float64))
 
         # Differentiate along the axes that exist; the remaining components are zero arrays
-        forces = [cp.fft.ifftn((-1j) * k * Phi_k).real.astype(cp.float64) for k in self.k_space[:self.dim]]
+        forces = [cp.fft.irfftn(minus_i_k * Phi_k, s=potential.shape) for minus_i_k in self._force_k]
         forces += [cp.zeros(potential.shape, dtype=cp.float64) for _ in range(3 - len(forces))]
         return tuple(forces)

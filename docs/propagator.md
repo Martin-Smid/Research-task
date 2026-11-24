@@ -2,10 +2,9 @@
 
 Reference for {py:class}`Propagator_Class <resources.Classes.Propagator_Class.Propagator_Class>`
 (`resources/Classes/Propagator_Class.py`): the operators of the split-step scheme (kinetic and potential propagators), the
-FFT Poisson solver, the potential of the self-interaction and of the sponge, and the force grids $-\nabla\Phi$.
-Verified on 2026-11-24 on the state committed with this file (parent commit `9201d6b`, see `git log -- docs/propagator.md`); it includes the removal of the unused
-attributes, `use_external` in `solve_poisson`, the analytic sink potential for `dim < 3`, one dynamic propagator per kick without
-self-interaction and the static propagators with the edge factor 0.5 only for order 2;
+FFT Poisson solver (real FFT), the potential of the self-interaction and of the sponge, and the force grids $-\nabla\Phi$.
+Verified on 2026-11-24 against commit `0271969` plus the working-tree version of `Propagator_Class.py` with the real-FFT Poisson solver and force grids
+(not committed yet; it changes the results at the level of round-off, see *Real FFT: deviations and speed*);
 by reading the code unless a statement says "run".
 Who calls the class and in which order: `docs/evolution_class/integration.md`. Sponge, `static_potential`, time-step check: `docs/simulation_class/physics.md`, `configuration.md`.
 
@@ -38,7 +37,8 @@ $V$ in kpc$^2$/Gyr$^2$).
 | Attribute | Content | Used by |
 |---|---|---|
 | `simulation`, `dim`, `h`, `dx`, `N`, `grids`, `k_space`, `G`, `h_bar`, `h_bar_tilde` | copies of the simulation values (see above); with `use_units=False` the last three are 1 | `dim`, `h`, `k_space`, `G`, `h_bar_tilde`, `grids` are used by the methods; `Evolution_Class` reads `propagator.k_space` and `propagator.G` (analytic sink potential) |
-| `_poisson_denominator` | $k^2$ on the grid, `complex128`, shape `(N,)*dim`, with 1 at the zero mode | `solve_poisson` |
+| `_poisson_denominator` | $k^2$ of the half spectrum (last axis `N // 2 + 1`), `complex128`, shape `(N,)*(dim-1) + (N//2+1,)`, with 1 at the zero mode | `solve_poisson` |
+| `_force_k` | list of `dim` arrays $-i k_j$ of the half spectrum, `complex128`; the Nyquist wavenumber of the derivative axis is 0 for even `N` | `compute_force_grids_from_potential` |
 | `_poisson_zero` | boolean mask of the zero mode (one cell, the cell with $\mathbf k = 0$) | `solve_poisson` |
 | `_a_s_code` | cache `(a_s in cm, a_s in code length units)`; refreshed when `sim.a_s` changes | `compute_self_interaction_potential` |
 
@@ -89,9 +89,10 @@ $$
 \hat\Phi(\mathbf k) = -\,4\pi G\,\frac{\widehat{\rho-\bar\rho}(\mathbf k)}{k^2}\ \ (\mathbf k\neq 0),\qquad \hat\Phi(\mathbf 0)=0 ,
 $$
 
-so $\Phi$ has zero mean (run: mean 1e-22 for a potential of amplitude 2e-5) and a constant density gives $\Phi = 0$ (run).
-Steps: `density - mean`, cast to `complex128`, `fftn`, multiply by $-4\pi G$, divide by `_poisson_denominator`, set the zero
-mode to 0, `ifftn`, take the real part, cast to `float64`. The division order is fixed (the benchmarks compare bitwise).
+so $\Phi$ has zero mean (run: mean 7e-24 for a potential of amplitude 2e-5) and a constant density gives $\Phi = 0$ (run).
+Steps: `density - mean`, cast to `float64`, `rfftn`, multiply by $-4\pi G$, divide by `_poisson_denominator`, set the zero
+mode to 0, `irfftn` with `s = density.shape` (a `float64` array). The division order is fixed. Agreement with the full complex `fftn` formula:
+1e-12 relative (`tests/other/test_propagator_rfft.py`); the benchmarks differ from the full-FFT version at round-off level only (table below).
 
 | | |
 |---|---|
@@ -177,12 +178,12 @@ $$
 
 | | |
 |---|---|
-| input | `potential`: real CuPy array, shape `(N,)*dim` (any real dtype; cast to `complex128`) |
-| output | tuple `(Fx, Fy, Fz)` of `float64` arrays of the shape of `potential`; components with index $\ge$ `dim` are zero arrays, allocated only for the missing axes (run for `dim` = 1 and 2: `Fx` correct to 3e-15, the others exactly 0) |
+| input | `potential`: real CuPy array, shape `(N,)*dim` (any real dtype; cast to `float64`; a complex input loses its imaginary part) |
+| output | tuple `(Fx, Fy, Fz)` of `float64` arrays of the shape of `potential`; components with index $\ge$ `dim` are zero arrays, allocated only for the missing axes (run for `dim` = 1 and 2: `Fx` correct to 4e-15, the others exactly 0) |
 | sign and units | the force per unit mass (acceleration), kpc/Gyr$^2$ for a potential in kpc$^2$/Gyr$^2$; the potential may be any field (gravity, environment plus sink potential, `static_potential`), the method does not know where it comes from |
 
 The grid forces are what `NBody.drift`, `SinkNBody.drift` and `NBodyGas.drift` interpolate or use (see `docs/evolution_class/integration.md`,
-order 2, step 2). Run: for $\Phi = -C\cos x\cos 2y$ the force agrees with the analytic one to 7e-15 of its amplitude.
+order 2, step 2). Run: for $\Phi = -C\cos x\cos 2y$ the force agrees with the analytic one to 5e-15 of its amplitude. $\hat a_j = -ik_j\hat\Phi$ is evaluated on the half spectrum with the Nyquist wavenumber of the derivative axis set to zero for even `N` (the real part of the full complex transform has the same property; without it the result would differ by order one). Odd `N` has no Nyquist mode.
 
 ## What is computed when
 
@@ -213,30 +214,69 @@ propagator had at construction.
 
 ## Cost and precision
 
-FFT calls, counted by wrapping `cp.fft.fftn` and `cp.fft.ifftn` (run, N = 32, `dim` = 3, one call of each method):
+FFT calls, counted by wrapping `cp.fft.fftn`, `ifftn`, `rfftn` and `irfftn` (run, N = 32, one call of each method):
 
-| Method | `fftn` | `ifftn` |
-|---|---|---|
-| `compute_kinetic_propagator`, `compute_static_potential_propagator`, `compute_self_interaction_potential`, `compute_sponge_potential` | 0 | 0 |
-| `solve_poisson`, `compute_gravity_potential` (with gravity) | 1 | 1 |
-| `compute_gravity_potential` with `use_gravity=False` | 0 | 0 |
-| `compute_total_potential`, `compute_total_propagator` without `gravity_potential` | 1 | 1 |
-| the same with `gravity_potential` given | 0 | 0 |
-| `compute_force_grids_from_potential`, `dim` = 3 | 1 | 3 |
-| `Wave_function.drift` (the application of a kinetic propagator, per wave function) | 1 | 1 |
+| Method | `rfftn` | `irfftn` | `fftn` | `ifftn` |
+|---|---|---|---|---|
+| `compute_kinetic_propagator`, `compute_static_potential_propagator`, `compute_self_interaction_potential`, `compute_sponge_potential` | 0 | 0 | 0 | 0 |
+| `solve_poisson`, `compute_gravity_potential` (with gravity) | 1 | 1 | 0 | 0 |
+| `compute_gravity_potential` with `use_gravity=False` | 0 | 0 | 0 | 0 |
+| `compute_total_potential`, `compute_total_propagator` without `gravity_potential` | 1 | 1 | 0 | 0 |
+| the same with `gravity_potential` given | 0 | 0 | 0 | 0 |
+| `compute_force_grids_from_potential`, `dim` = 3 (run: `dim` 2 gives 1 and 2, `dim` 1 gives 1 and 1) | 1 | 3 | 0 | 0 |
+| `Wave_function.drift` (the application of a kinetic propagator, per wave function; complex `psi`) | 0 | 0 | 1 | 1 |
 
-For `dim` 1 or 2 the force grids need 1 `fftn` and `dim` `ifftn` (by reading; not counted). Totals per step for whole configurations
+The number of calls is the same as with the complex transforms; the real ones transform and store only the half spectrum (last axis `N // 2 + 1`).
+Totals per step for whole configurations
 are in `docs/evolution_class/performance_and_validation.md` (*Cost*).
 
 Memory (run, N = 64, `dim` = 3, CuPy memory pool emptied before the call; the pool keeps the freed blocks, so this is the
-pool size after the call, which includes the returned arrays and the temporaries): `solve_poisson` 14 MiB, `compute_force_grids_from_potential` 22 MiB,
+pool size after the call, which includes the returned arrays and the temporaries): `solve_poisson` 10 MiB (was 14), `compute_force_grids_from_potential` 12 MiB (was 22),
 `compute_kinetic_propagator` 12 MiB. One `float64` grid is 2 MiB and one `complex128` grid 4 MiB at this size.
-Persistent: `_poisson_denominator` (`complex128`) and `_poisson_zero` (`bool`), 17 bytes per cell; every stored kinetic and
+Persistent (half spectrum): `_poisson_denominator` (`complex128`), `_poisson_zero` (`bool`) and `_force_k` (`dim` `complex128` arrays), 2.2 MiB and 6.2 MiB at N = 64 (in 3D four half-spectrum `complex128` grids; `_force_k` alone is 0.4 GiB at N = 256); every stored kinetic and
 static propagator is one `complex128` grid (16 bytes per cell).
 
-Precision: $k$ and the Poisson input after the cast are `float64`/`complex128`; the denominators and all propagators are
+Precision: $k$ and the Poisson input after the cast are `float64` (the spectra `complex128`); the denominators and all propagators are
 `complex128`; potentials and forces are returned as `float64`, except potentials that contain the self-interaction or the
 sponge (`complex128`). The sponge array itself is stored as `complex64` by the simulation.
+
+## Real FFT: deviations and speed
+
+Run 2026-11-24, RTX 3070 notebook. "Before" is the version with the complex `fftn`/`ifftn` (commit `0271969`), "after" the real-FFT one.
+
+**Regression scenarios** (`chats_playground.py` sets: 4 scenarios, 7 diagnostics runs, 12 optimization runs, 331 numeric quantities, 3 steps at N = 16).
+Largest relative deviation, `max|a-b| / max|a|` (energies: `|a-b| / |a|` at the worst sample):
+
+| Quantity | Largest deviation |
+|---|---|
+| sink velocities (`wave_baryons_sink`, order 6) | 2e-10 |
+| `K_flow` (`wave_baryons`, order 2) | 5e-11 |
+| `E_total`, `E_tot_cons`, `W`, `W_self` | 2e-15 |
+| `psi` | 1e-15 |
+| density, maximum density | 5e-16 |
+| particle and sink positions | 0 (bitwise) |
+
+No quantity exceeds 1e-5. The numbers of `solve_poisson` and analytic-sink calls of `check_optimization_rtx3070.py` are unchanged (6/4, 17/15, 23/21, 5/3 for the orders and scenarios as before).
+`diagnostics-check` and `check_optimization_rtx3070.py after` against the old set now report a difference (they demand bitwise equality); `compare` and `compatibility-check` pass.
+
+**Sensitivity runs** (old Poisson and force functions swapped into the same simulation):
+
+| Run | Result |
+|---|---|
+| light sink oscillating in a soliton (N = 64, 600 steps, 0.3 Gyr) | sink position 0, `psi` modulus 3e-15, density maximum 4e-15, `K`, `W` 3e-15 at the end; grows slowly, no amplification |
+| free-fall collapse of a gas sphere (N = 64, 130 steps, to the densest point and beyond) | density 1e-14, gas energy 6e-13, velocity 3e-12 (1e-11 in the last sample, after the collapse) |
+
+**Speed** (ms per call, mean of 30, N-cubed grid, 3D, `float64` input; steps: `Evolution_Class.evolve`, 30 steps, best of 8 runs, noisy: the same configuration scattered by up to 30 % between sessions):
+
+| Operation | N = 32 | N = 64 | N = 128 | N = 256 |
+|---|---|---|---|---|
+| `solve_poisson` before / after | 1.46 / 1.30 | 1.23 / 1.19 | 4.94 / 3.02 | 33.8 / 20.5 |
+| `compute_force_grids_from_potential` before / after | 1.63 / 1.01 | 1.41 / 1.28 | 8.39 / 4.85 | 67.2 / 38.5 |
+| step, ULDM only, before / after | | 20.0 / 19.4 | 62.8 / 48.6 (43.2 / 51.2 in an earlier session) | |
+| step, ULDM + 4096 particles, before / after | | 69.1 / 69.8 | 110 / 103 (179 / 187 earlier) | |
+
+For N <= 64 the calls are dominated by launch latency and the gain is not resolved; from N = 128 the Poisson solver and the force grids are about 1.7 times faster.
+The step time does not show a reproducible gain in this measurement: the kick does one Poisson solve per step and the drift (complex `fftn`/`ifftn` of `psi`) is unchanged.
 
 ## Examples
 
@@ -271,7 +311,7 @@ print("relative error", float(cp.abs(phi - phi_exact).max() / cp.abs(phi_exact).
 print("mean of phi", float(phi.mean()), phi.dtype)
 ```
 
-Result (run): amplitude 2.26e-05, relative error 8e-16, mean about 1e-22, dtype `float64`. The error is rounding
+Result (run): amplitude 2.26e-05, relative error 7e-16, mean about 7e-24, dtype `float64`. The error is rounding
 only: the density is a single Fourier mode.
 
 ### (b) Kinetic propagator on a plane wave
@@ -312,7 +352,7 @@ deviates from 1 by 4e-16.
 `tests/other/test_propagator_operators.py` checks the operators against analytic results (Poisson solution to 1e-12 with zero mean, kinetic phase and
 half step, force grids for `dim` 1, 2, 3, half step of `compute_total_propagator`), `tests/other/test_propagator_external_density.py` the
 `use_external` switch and `tests/other/test_propagator_sink_low_dim.py` the analytic sink potential for `dim` 1, 2, 3 (a stand-in sink, no evolution),
-`test_propagator_external_density_callers.py` the callers above, `test_kick_total_propagator_count.py` the propagator count per kick and `test_static_propagators_edge.py` the static propagator keys.
+`test_propagator_external_density_callers.py` the callers above, `test_propagator_rfft.py` the real-FFT Poisson solver and forces against the explicit full-FFT formulas (dim 1-3, N = 16, 17, 32), `test_kick_total_propagator_count.py` the propagator count per kick and `test_static_propagators_edge.py` the static propagator keys.
 Tests that call its methods directly (search by name):
 `tests/particle/test_particle_breathing_soliton.py`, `tests/particle/test_particle_kepler_orbit.py`, `tests/sink/test_sink_force_vs_analytic.py`
 and `tests/sink/test_sink_force_smoothing.py` (`compute_force_grids_from_potential`, the last also `compute_gravity_potential`),
@@ -328,9 +368,10 @@ benchmarks of `chats_playground.py` compare the results bitwise.
   single operators were checked against exact solutions, not their composition).
 - The self-interaction potential: the formula was read and its prefactor checked, but its physical meaning and units were not;
   `a_s` is converted from cm to `dUnits` also when `use_units=False`, and what the result means there was not examined.
-- That `compute_force_grids_from_potential` is meaningful for potentials with a component at the Nyquist wavenumber (it is
-  not treated specially); only smooth fields were run.
-- FFT counts for `dim` 1 and 2 (read, not counted) and the pool sizes for other grid sizes than N = 64 (the 14, 22 and 12 MiB are for one run).
+- That `compute_force_grids_from_potential` is meaningful for potentials with a component at the Nyquist wavenumber (the derivative of the Nyquist mode is
+  dropped, as in the complex version); smooth fields and random noise were compared with the full-FFT formula, but not the physics of a Nyquist-dominated field.
+- The pool sizes for other grid sizes than N = 64 (the 10, 12 and 12 MiB are for one run).
+- Deviations of the real-FFT version were measured on the 3-step regression scenarios and two longer runs (below), not on a production run.
 - With an external density the gas does not see its own density change: `potential_update(d_rho)` returns the potential of `external_density` whatever `d_rho` is. The consistent variant would be Poisson of `external_density + d_rho`; it is not implemented.
 - Sponge radii and the sponge's physical effect: not run here (`docs/simulation_class/physics.md`); only the damping factor of one kick was inspected.
 - `use_units=False` end to end: the constructor values were run, a full evolution with it was not.

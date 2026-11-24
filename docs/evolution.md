@@ -284,7 +284,7 @@ run on this object has finished (or an initialization was interrupted by an erro
 therefore initializes once: the `Propagator_Class` and `Evolution_Class` (with its `Scribe` and `Diagnostics`) built by the first call are the
 ones the run uses, the time-step check and the sink thresholds are not repeated, and anything changed on `sim.evolution` or
 `sim.evolution.scribe` in between (for example `scribe.output_root`) takes effect. The wave functions are collected only once.
-`sim.evolution` stays available after the run. Test: `tests/other/test_single_initialization.py`.
+`sim.evolution` stays available after the run.
 
 The objects built by `initialize_simulation()` read some attributes of the simulation only when they are built: `use_gravity`,
 `order_of_evolution`, `h`, `static_potential`, `sink_formation`, and the baryonic components added later are not passed on to an

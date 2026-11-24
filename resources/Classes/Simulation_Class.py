@@ -186,6 +186,7 @@ class Simulation_Class:
         # Initialize helper classes
         self.propagator = None
         self.evolution = None
+        self._evolution_used = False    # True after a run or an unfinished initialization: evolve() then builds a new Evolution_Class
         self.snapshot_directory = None
         self.accessible_times = []
         self.wave_values = []
@@ -387,6 +388,8 @@ class Simulation_Class:
         Sets up the Propagator and Evolution helper classes.
         """
 
+        self._evolution_used = True     # becomes False only when the initialization below has finished
+
         # Extract wave functions from the dictionary storage (used for Wave_vector_class)
         if not self.is_restart:
             vlnky = []
@@ -421,6 +424,7 @@ class Simulation_Class:
                     f"Invalid sink_formation config keys/values: {self._sink_cfg}. "
                     f"Expected keys: density_threshold, consecutive_steps, check_interval."
                 ) from e
+        self._evolution_used = False
 
 
 
@@ -439,7 +443,8 @@ class Simulation_Class:
         """
         if save_every is None:
             save_every = max(1, self.num_steps // 5)
-        self.initialize_simulation()
+        if self.evolution is None or self._evolution_used:      # initialize_simulation() called before evolve() is not repeated
+            self.initialize_simulation()
 
         final_wave_functions = self.evolution.evolve(
             self.wave_functions,
@@ -455,6 +460,7 @@ class Simulation_Class:
         self.snapshot_directory = self.evolution.scribe.snapshot_directory
         self.current_step = self.num_steps
         self.current_time = self.total_time
+        self._evolution_used = True     # a second evolve() builds a new Evolution_Class (the old one remembers its last checkpoint)
 
         return final_wave_functions
 

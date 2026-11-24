@@ -61,7 +61,7 @@ class Diagnostics:
         dV = float(self.simulation.dV)
 
         rho_w = total_density  # Waves and non-sink baryons, as supplied by Evolution.
-        phi_w = self.propagator.compute_gravity_potential(rho_w)
+        phi_w = self.propagator.compute_gravity_potential(rho_w, use_external=False)  # W of the supplied density, not of an external one
         phi_s = self.sink_potential()  # analytic sinks (all sinks)
 
         # sinks deposited on grid (for energy integrals)

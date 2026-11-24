@@ -593,14 +593,17 @@ class Evolution_Class:
         has_sinks = any(self._is_sink_system(b) for b in (getattr(self.simulation, "baryonic_matter", None) or []))
         bh_propagator = cp.exp(-1j * phi_sink * dt_step / self.simulation.h_bar_tilde) if has_sinks else None
 
+        dynamic_propagator = None
         for wf in wave_functions:
-            dynamic_propagator = self.propagator.compute_total_propagator(
-                density=total_density, psi=wf.psi,
-                first_step=is_first_step,
-                last_step=is_last_step,
-                time_factor=time_factor,
-                gravity_potential=gravity_potential
-            )
+            # psi enters the dynamic propagator only through the self-interaction: otherwise one array serves all wave functions
+            if dynamic_propagator is None or self.simulation.use_self_int:
+                dynamic_propagator = self.propagator.compute_total_propagator(
+                    density=total_density, psi=wf.psi,
+                    first_step=is_first_step,
+                    last_step=is_last_step,
+                    time_factor=time_factor,
+                    gravity_potential=gravity_potential
+                )
 
             static_key = (time_factor_key, edge_factor)
             if static_key in self.static_propagators:
@@ -648,7 +651,7 @@ class Evolution_Class:
             k_after = cp.sum(self._sponge_k2 * cp.abs(cp.fft.fftn(wf.psi)) ** 2)
             k_before = cp.sum(self._sponge_k2 * cp.abs(cp.fft.fftn(wf.psi / damping)) ** 2)
             dK += float(k_before - k_after) * 0.5 * sim.h_bar_tilde ** 2 * dV / self._sponge_k2.size
-        dW = cp.sum(delta * gravity_potential) - 0.5 * cp.sum(delta * self.propagator.compute_gravity_potential(delta))
+        dW = cp.sum(delta * gravity_potential) - 0.5 * cp.sum(delta * self.propagator.compute_gravity_potential(delta, use_external=False))
         if self.static_potential_field is not None:
             dW = dW + cp.sum(delta * self.static_potential_field)
         sim.E_diss_sponge_total += dK + float(dW) * dV
@@ -756,11 +759,11 @@ class Evolution_Class:
         else:
             raise ValueError(f"Order {self.order} not supported. Use 2, 4, or 6.")
 
-        # Pre-calculate static propagators
+        # Pre-calculate static propagators (the half kick of the edge factor 0.5 exists only in order 2)
         self.static_propagators = {}
         if self.simulation.static_potential is not None:
             for label, factor in potential_coeffs:
-                for edge_factor in (1.0, 0.5):
+                for edge_factor in ((1.0, 0.5) if self.order == 2 else (1.0,)):
                     self.static_propagators[(label, edge_factor)] = (
                         self.propagator.compute_static_potential_propagator(
                             self.simulation.static_potential,
@@ -1070,7 +1073,7 @@ class Evolution_Class:
             return cp.zeros(shape, dtype=cp.float64)
 
         # k-space grids from simulation (already used in your FFT Poisson)
-        kx, ky, kz = self.propagator.k_space  # cupy arrays from Simulation.create_k_space()
+        kx, ky, kz = (list(self.propagator.k_space) + [0.0, 0.0])[:3]  # cupy arrays from Simulation.create_k_space(); 0 for missing axes (dim < 3)
         if self._sink_k_cache is None:
             k2 = kx*kx + ky*ky + kz*kz
             self._sink_k_cache = (k2, cp.sqrt(k2), k2 == 0)
@@ -1098,7 +1101,7 @@ class Evolution_Class:
                                       cp.asnumpy(sink_sys.mass_res),
                                       cp.asnumpy(sink_sys.positions)):
                 # FFT index 0 is the lower box boundary, not x = 0: measure the sink position from it.
-                lo = [float(b[0]) for b in self.simulation.boundaries]
+                lo = [float(b[0]) for b in self.simulation.boundaries] + [0.0, 0.0]
                 xs, ys, zs = float(pos[0]) - lo[0], float(pos[1]) - lo[1], float(pos[2]) - lo[2]
                 phase = cp.exp(-1j * (kx * xs + ky * ys + kz * zs))
 

@@ -27,11 +27,6 @@ class Propagator_Class:
         self.G = simulation.G
         self.h_bar = simulation.h_bar
         self.h_bar_tilde = self.simulation.h_bar_tilde
-        # Placeholders for propagators
-        self.kinetic_propagator = None
-        self.static_potential_propagator = self.simulation.static_potential if self.simulation.static_potential is not None else None
-        self.gravity_propagator = None
-        self.gravity_potential=None
         self._a_s_code = None  # (a_s in cm, a_s in code length units)
         # Fixed grid: retain the original division order in every Poisson solve.
         k_squared = sum(k ** 2 for k in self.k_space)
@@ -45,11 +40,13 @@ class Propagator_Class:
 
     def compute_kinetic_propagator(self,time_factor=1):
         """
-        Compute the kinetic propagator based on Fourier space components.
-        Uses the split-step Fourier method formulation.
+        Kinetic propagator exp(-i * h_bar_tilde * (h * time_factor / 2) * k^2) in k-space (split-step Fourier method).
+
+        Parameters:
+            time_factor: coefficient of the time step h (1 for order 2)
 
         Returns:
-            cp.ndarray: The kinetic propagator in k-space
+            cp.ndarray: complex128, shape (N,)*dim
         """
         # Calculate k_squared_sum for the Laplacian operator
         k_squared_sum = cp.zeros_like(self.k_space[0], dtype=cp.float64)
@@ -57,30 +54,27 @@ class Propagator_Class:
             k_squared_sum += k ** 2
 
 
-        self.kinetic_propagator = cp.exp(((-1j * ((self.h*time_factor) / 2) * k_squared_sum )*(self.h_bar_tilde)), dtype=cp.complex128)
-
-        return self.kinetic_propagator
+        return cp.exp(((-1j * ((self.h*time_factor) / 2) * k_squared_sum )*(self.h_bar_tilde)), dtype=cp.complex128)
 
 
     def compute_static_potential_propagator(self, potential_function,time_factor=1):
         """
-        Compute the static potential propagator.
+        Static potential propagator exp(-i * h * time_factor * V / h_bar_tilde) in real space.
 
         Parameters:
-            potential_function: Function that takes the simulation as input and returns potential values
+            potential_function: function of the simulation returning V (array broadcastable to the grid, may be complex),
+                or None (the result is then an array of ones)
+            time_factor: coefficient of the time step h (includes the edge factor 0.5 of a half kick)
 
         Returns:
-            cp.ndarray: The potential propagator in real space
+            cp.ndarray: complex128, shape of the grid
         """
 
         if potential_function is not None:
             potential_values = potential_function(self.simulation)
             exponent = -1j * self.h * time_factor * cp.asarray(potential_values) / self.h_bar_tilde
-            self.static_potential_propagator = cp.exp(exponent, dtype=cp.complex128)
-        else:
-            self.static_potential_propagator = cp.ones(self.simulation.grids[0].shape, dtype=cp.complex128)
-
-        return self.static_potential_propagator
+            return cp.exp(exponent, dtype=cp.complex128)
+        return cp.ones(self.simulation.grids[0].shape, dtype=cp.complex128)
 
 
     def get_self_int_potential(self, density, psi,a_s):
@@ -98,12 +92,12 @@ class Propagator_Class:
         return potential
 
 
-    def compute_gravity_potential(self, density):
-        """Compute gravitational potential only (no propagator)."""
+    def compute_gravity_potential(self, density, use_external=True):
+        """Compute gravitational potential only (no propagator). use_external: see solve_poisson."""
         if not self.simulation.use_gravity:
             return cp.zeros_like(density, dtype=cp.float64)
 
-        return self.solve_poisson(density)
+        return self.solve_poisson(density, use_external)
 
     def compute_self_interaction_potential(self, density, psi):
         """Compute self-interaction potential only."""
@@ -130,11 +124,13 @@ class Propagator_Class:
         Parameters:
             psi: Wave function
             density: Total density
-            include_static: Deprecated - static potential handled separately
+            include_static: ignored (the static potential is handled separately)
+            extra_potential: optional field added to the gravity potential
             gravity_potential: Optional precomputed shared gravity potential
 
         Returns:
-            Total potential (real for gravity/self-int, complex if sponge included)
+            Total potential: float64 for gravity only (the same array object as gravity_potential when that is given),
+            complex128 as soon as the self-interaction or the sponge is added
         """
         V_grav = (
             self.compute_gravity_potential(density)
@@ -150,7 +146,6 @@ class Propagator_Class:
             V_total = V_total + self.compute_self_interaction_potential(density, psi)
         if self.simulation.sponge_potential is not None:
             V_total = V_total + self.compute_sponge_potential()
-        self.total_potential = V_total
         return V_total
 
     def compute_total_propagator(self, density, psi=None, first_step=False,
@@ -181,8 +176,15 @@ class Propagator_Class:
         propagator = cp.exp((-1j * dt * V_total) / self.simulation.h_bar_tilde, dtype=cp.complex128)
         return propagator
 
-    def solve_poisson(self, density):
-        if self.simulation.overwrite_density:
+    def solve_poisson(self, density, use_external=True):
+        """
+        Periodic Poisson solver: Phi_k = -4 pi G (rho - mean)_k / k^2, zero mode set to 0 (Phi has zero mean).
+
+        Returns:
+            cp.ndarray: float64, same shape as density. With overwrite_density (add_external_density) the argument is
+            ignored and sim.external_density is used instead, unless use_external=False (then the argument is used).
+        """
+        if use_external and self.simulation.overwrite_density:
             density = self.simulation.external_density
 
         density_k = cp.fft.fftn((density - cp.mean(density)).astype(cp.complex128))
@@ -194,28 +196,14 @@ class Propagator_Class:
 
     def compute_force_grids_from_potential(self, potential):
         """
-        Compute acceleration grids a = -∇Phi on the simulation grid.
-        Returns force components as cp.float64 grids, handling arbitrary dimensions.
-        
+        Compute acceleration grids a = -∇Phi on the simulation grid by spectral differentiation.
+
         Returns:
-            tuple: (Fx, Fy, Fz) where missing dimensions are zero arrays
+            tuple: (Fx, Fy, Fz) float64 grids; components with index >= dim are zero arrays
         """
         Phi_k = cp.fft.fftn(potential.astype(cp.complex128))
-        
-        # Create zero arrays for all three spatial dimensions
-        shape = potential.shape
-        Fx = cp.zeros(shape, dtype=cp.float64)
-        Fy = cp.zeros(shape, dtype=cp.float64)
-        Fz = cp.zeros(shape, dtype=cp.float64)
-        
-        # Only compute forces for dimensions that exist
-        if self.dim >= 1:
-            Fx = cp.fft.ifftn((-1j) * self.k_space[0] * Phi_k).real.astype(cp.float64)
-        
-        if self.dim >= 2:
-            Fy = cp.fft.ifftn((-1j) * self.k_space[1] * Phi_k).real.astype(cp.float64)
-        
-        if self.dim >= 3:
-            Fz = cp.fft.ifftn((-1j) * self.k_space[2] * Phi_k).real.astype(cp.float64)
-        
-        return Fx, Fy, Fz
+
+        # Differentiate along the axes that exist; the remaining components are zero arrays
+        forces = [cp.fft.ifftn((-1j) * k * Phi_k).real.astype(cp.float64) for k in self.k_space[:self.dim]]
+        forces += [cp.zeros(potential.shape, dtype=cp.float64) for _ in range(3 - len(forces))]
+        return tuple(forces)

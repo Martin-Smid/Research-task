@@ -14,6 +14,7 @@ extensions = [
     "sphinx.ext.mathjax",
 ]
 myst_enable_extensions = ["dollarmath", "amsmath"]
+myst_heading_anchors = 4          # lets [text](#heading-slug) links resolve inside a page
 
 # The API reference must build without a GPU: CuPy is replaced by a mock.
 autodoc_mock_imports = ["cupy", "cupyx"]

@@ -1,447 +1,511 @@
 # Simulation class
 
-`Simulation_Class` (`resources/Classes/Simulation_Class.py`) handles the box, the grid, the time stepping, the units and the
-physics switches. It owns every other component (wave functions, baryons, propagator, evolution, output).
-This page is a reference for LLM agents: every statement was checked against the code unless it is marked *unverified*
-(collected in the last section).
+`Simulation_Class` (`resources/Classes/Simulation_Class.py`) configures the computational domain, the grid, physical units, time
+integration and the enabled physics. It owns every other component: ULDM wave functions, baryonic particles, gas, sinks, the propagator
+and the evolution engine (which in turn owns output and diagnostics).
 
-**Verified against:** branch `working_with_chat` on 2026-11-23, after commit `b3f3ca5`: the changes that follow it (checkpoint refers to the psi
-snapshot; input handling, CuPy grids, sponge energy, static potential for baryons, stored switches, time-step check, sink config validation)
-were read in the code and are described below. Items marked "run" were confirmed by a short run
-(N = 16 to 48, at most a few hundred steps; the tests named in the text).
-Code is referred to by function name; a line number is given only where the name is not enough.
-Sink formation is documented in `docs/sink_formation.md`. Other pages: `docs/user_guide.md` (workflow), `docs/api.md` (autodoc).
+See also: [User guide](user_guide.md) (workflow), [API reference](api.md) (autodoc), [Sink formation](sink_formation.md).
 
-## Gotchas
+**Verified against:** branch `working_with_chat`, 2026-11-24. Status markers used below:
 
-- `N` and `dim` must be `int` (`np.int64` is rejected); `boundaries` must be a `list` (not a tuple) of `(min, max)` pairs of `int`/`float`.
-- The grid is periodic and has `N` points per axis **without** the right end point.
-- `static_potential` must return a **CuPy** array of shape `(N,)*dim`, is called with the simulation (`f(sim)`) and must not depend on time
-  (the field is built once when the evolution is created, but the function is also called by the time-step check, by every energy record and
-  by every checkpoint, which stores the evaluated field).
-- `add_wave_vector` **adds** wave vectors of the same spin component by component (`psi +=`, in place on the first object);
-  they do not become separate fields. `2s+1` components per spin.
-- The `mass` argument of the wave function is ignored (the particle mass comes from `m_s`).
-- A `Baryons`/`NBodyGas`/`SinkNBody` object must be created with **this** simulation (`add_baryons` raises `ValueError` otherwise).
-- `sim.evolve()` calls `initialize_simulation()` itself, and the automatic gas thresholds are resolved there, so add gas **before** `evolve`.
-- `start_new_segment` does not call `evolve` (call it afterwards).
 
-## Minimal example
+| Marker | Meaning |
+|---|---|
+| **[run]** | confirmed by a short run (N = 16–48, at most a few hundred steps) |
+| **[test: `name`]** | covered by the named test in `tests/` |
+| **[unverified]** | only read in the code, or a claim carried over without re-running |
+| *Code:* … | where the behaviour lives in the source, by function name |
+
+None of the runs are evidence of convergence at production resolution.
+
+## Quick start
+
+Run from the repository root; CuPy and a CUDA GPU are required. On Windows, call
+`examples/_runtime.py:configure_cuda_on_windows()` before CuPy is imported.
 
 ```python
 from resources.Classes.Simulation_Class import Simulation_Class
 from resources.Classes.Wave_vector_class import Wave_vector_class
+from resources.Classes.Nbody_classes.Baryonic_N_body import Baryons
 
-sim = Simulation_Class(dim=3, boundaries=[(-10.0, 10.0)] * 3, N=32, total_time=0.02, h=0.001, use_sponge=False)
+# 1) box, grid, time. Grids are allocated on the GPU now; nothing is evolved yet.
+sim = Simulation_Class(
+    dim=3,
+    boundaries=[(-10.0, 10.0)] * 3,   # must be a list, not a tuple
+    N=32,
+    total_time=0.02,
+    h=0.001,
+)
+
+# 2) ULDM: a soliton profile from a file, rescaled to the requested mass [Msun]
 sim.add_wave_vector(Wave_vector_class(
-    simulation=sim, packet_type="resources/solitons/GroundState(1).dat",
-    means=[0, 0, 0], st_deviations=[0.5] * 3, momenta=[0, 0, 0],
-    mass=1, omega=1, spin=0, desired_soliton_mass=5.0e7))
-final_psi = sim.evolve(save_every=10)        # list of Wave_function objects (here 1)
-print(sim.snapshot_directory)                # output folder
-print(sim.accessible_times)                  # [0, 0.01, 0.02]
+    simulation=sim,
+    packet_type="resources/solitons/GroundState(1).dat",
+    means=[0, 0, 0], st_deviations=[0.5] * 3,
+    momenta=[0, 0, 0], mass=1, omega=1, spin=0,
+    desired_soliton_mass=5.0e7, random_seed=42,
+))
+
+# 3) baryons: N-body particles. Must be created with THIS simulation.
+sim.add_baryons(Baryons(
+    simulation=sim, N_particles=2000, total_mass=1.0e6,
+    init_profile="hernquist", scale_radius=1.0,
+))
+
+# 4) run
+final_waves = sim.evolve(save_every=10)  # list of Wave_function objects (here 1)
+print(sim.snapshot_directory)           # output folder
+print(sim.accessible_times)             # [0, 0.01, 0.02]
 ```
 
-`evolve` needs a CUDA GPU (CuPy). On Windows, `examples/_runtime.py:configure_cuda_on_windows()` adds the CUDA path before CuPy is
-imported. More runs: *Recipes* below.
+Default units are kpc, Gyr, Msun. The grid is small and meant to demonstrate the API, not to be a converged model. Omit
+`add_baryons()` for a pure ULDM run. More complete runs: [Recipes](#recipes).
 
-## Constructor
+## Simulation lifecycle
 
-Signature (positional order): `Simulation_Class(dim, boundaries, N, total_time, h, order_of_evolution=2, m_s=2.5e-22,
-sponge_V0=0.6, use_sponge=False, use_gravity=True, static_potential=None, baryonic_model=None, save_max_vals=False,
-sink_formation=None, sim_units={...}, use_units=True, self_int=False, a_s=-10e-80, output_root="resources/data")`.
+1. **Construct.** Spatial and Fourier grids, units and the (optional) sponge are created immediately, on the GPU.
+2. **Attach components.** Wave vectors, baryonic systems, optional external density. Set the [additional switches](#additional-switches)
+   and add gas **now**: automatic sink thresholds are resolved during initialization.
+3. **`evolve()`.** Calls `initialize_simulation()` (collect wave functions, build propagator and evolution engine, check the time step,
+   resolve sink thresholds), integrates and writes output.
+4. **Inspect** the returned wave functions and the output folder. Continue with `resume()` (interrupted run) or `start_new_segment()`
+   (finished run); see [Restart and continuation](#restart-and-continuation).
 
-### Simulation properties
+`evolve()` calls `initialize_simulation()` only when it is needed: when no evolution exists yet or the previous run on this object has
+finished. After an explicit `initialize_simulation()`, `evolve()` uses the objects that call built, so changes you made on `sim.evolution`
+(for example `scribe.output_root`) take effect. A second `evolve()` builds a new propagator, evolution engine and run folder; see
+[`initialize_simulation()`](#initialize_simulation). **[run, 2026-11-24]**
 
-| Property | Code name | Expected type | Default |
+## Configuration
+
+### Constructor
+
+```python
+Simulation_Class(
+    dim, boundaries, N, total_time, h,
+    order_of_evolution=2, m_s=2.5e-22,
+    sponge_V0=0.6, use_sponge=False, use_gravity=True,
+    static_potential=None, baryonic_model=None, save_max_vals=False,
+    sink_formation=None,
+    sim_units={"dUnits": "kpc", "tUnits": "Gyr",
+               "mUnits": "Msun", "eUnits": "eV"},
+    use_units=True, self_int=False, a_s=-10e-80,
+    output_root="resources/data",
+)
+```
+
+Missing or wrongly typed arguments raise `MissingArgumentError` or `TypeMismatchError` (`resources/Errors/Errors.py`).
+*Code:* `parameter_check`, the decorator of `__init__`.
+
+#### Domain and integration
+
+| Parameter | Type | Default | Description |
 |---|---|---|---|
-| dimension | `dim` | `int` | **required** |
-| box size | `boundaries` | `list` of `dim` pairs `(min, max)` | **required** |
-| resolution | `N` | `int` | **required** |
-| final time | `total_time` | `int` or `float` | **required** |
-| time step size | `h` | `int` or `float` | **required** |
-| order of evolution | `order_of_evolution` | `int`, one of 2, 4, 6 | `2` |
-| units of the simulation | `sim_units` | `dict` (see below) | `{"dUnits": "kpc", "tUnits": "Gyr", "mUnits": "Msun", "eUnits": "eV"}` |
-| use physical units | `use_units` | `bool` | `True` |
-| save maximal values on the grid | `save_max_vals` | `bool` | `False` |
-| folder of the output folders | `output_root` | `str` | `"resources/data"` |
+| `dim` | `int` | required | Number of spatial dimensions. Python `int` only (`np.int64` is rejected). |
+| `boundaries` | `list` of `dim` pairs | required | One `(min, max)` per axis, numbers, `min < max`, in length units. Must be a `list`. |
+| `N` | `int` | required | Grid points per axis. Python `int` only. |
+| `total_time` | `int` or `float` | required | Requested duration, in time units. |
+| `h` | `int` or `float` | required | Integration step, in time units. |
+| `order_of_evolution` | `int` | `2` | 2, 4 or 6 (otherwise `ValueError`). **Use 2 with any baryons.** |
+| `sim_units` | `dict` | see signature | [Units](#units). |
+| `use_units` | `bool` | `True` | Physical (`True`) or dimensionless (`False`) constants. |
+| `save_max_vals` | `bool` | `False` | Record the maximum total density; see [Output](#simulation-state-and-output). |
+| `output_root` | `str` | `"resources/data"` | Parent folder of the `simulation_<timestamp>` run folders (created if missing). |
 
-Notes:
+**Grid.** Per axis `np.linspace(min, max, N, endpoint=False)`: periodic, `N` points, the upper endpoint excluded, `dx = (max - min) / N`.
+A malformed `boundaries` entry (wrong length, non-numeric, `min >= max`) raises `BoundaryFormatError`.
+*Code:* `unpack_boundaries`; the list/tuple check is in `parameter_check`.
 
-- `boundaries`: one `(min, max)` per dimension, numbers only, `min < max`, length equal to `dim` (`unpack_boundaries`, raises
-  `BoundaryFormatError`). The grid is `np.linspace(min, max, N, endpoint=False)` per axis, so `dx = (max - min) / N` (stored in the list
-  `sim.dx`; `sim.dV` is the cell volume) and the box is periodic. `sim.grids` is a list of `dim` **CuPy** arrays of shape `(N,)*dim`
-  (meshgrid, `indexing="ij"`; they take `dim * N^dim * 8` bytes of GPU memory); use `cp.asnumpy` where NumPy is needed. The tuple/list check of `boundaries` itself is done by
-  `parameter_check`.
-- `total_time`, `h`: `num_steps = round(total_time / h)` if `total_time / h` is an integer within 1e-10 (`0.3 / 0.1` gives 3); otherwise
-  `int(total_time / h)` (the run ends earlier than `total_time`) and a `UserWarning` is issued. The wave functions take `num_steps` from the simulation.
-- Wrong arguments: `parameter_check` (decorator of `__init__`) raises `MissingArgumentError` or `TypeMismatchError`
-  (`resources/Errors/Errors.py`) for a missing or wrongly typed argument; the run no longer exits silently.
-- `order_of_evolution`: 2, 4 or 6 (otherwise `ValueError`). **Use 2 for anything with baryons.** With `NBodyGas`, `Evolution_Class.evolve`
-  raises `ValueError` unless the order is 2. For particles and sinks, orders 4 and 6 are not a higher-order scheme (the particle drift is
-  called with the kick coefficients of the higher-order scheme; `CONTINUATION.md`, archive, issue 2). Pure ULDM runs with orders 4 and 6 start and
-  finish (run, N = 32, 10 steps); no test in `tests/` or in the benchmarks covers them, so their accuracy is *unverified*.
-- Stability limit on `h` (`check_time_step_restriction`, called from `initialize_simulation`):
-  `h_max = 0.5 * min( 4/(3 pi) * dx_min^2 / h_bar_tilde , 2 pi h_bar_tilde / max|V| )`, where `V = phi_gravity + static_potential` (a floor of
-  `1e-10` when there is neither). The gravity potential is that of the **initial state** (psi and baryons; the analytic sink potential is left out, its softened peak would dominate), solved
-  when the evolution is built, so the check runs after the propagator and the evolution exist. It does not see the potential grow during a
-  collapse. A larger `h` raises `ValueError` (default `sim.strict_time_step = True`, run, `tests/other/test_time_step_gravity.py`); with
-  `strict_time_step = False` it prints a warning and goes on. Called directly before `initialize_simulation` it uses the static potential only.
-  The check protects the propagation of psi: **without any wave function (baryons only) it is skipped** and one line is printed (gas has its
-  own CFL substeps, particles are not checked). With `use_gravity=False` the gravity term is left out.
-  See *Choosing the time step* in `docs/user_guide.md`.
-- `save_max_vals=True`: the maximum of the total density per step is recorded and `max_values.csv` is rewritten with every energy
-  record (`Evolution_Class.compute_total_energy`, every `diagnostics_every` steps) and at the end (`Evolution_Class._finalize_evolution`).
-  `max_locations.txt` (position of the density maximum, `dim == 3` only) is written regardless of this flag.
-- `output_root`: the parent folder of the `simulation_<timestamp>` run folders (created if missing). The `Scribe` reads it when
-  the evolution is built, so set it in the constructor (or before `initialize_simulation()`). It is stored in checkpoints
-  (`simulation_config`, key `output_root`): `from_checkpoint` restores it and `start_new_segment` keeps it, so a new segment is
-  written next to the old runs. `resume` does not use it: it continues in the original run folder (or `output_directory`).
-  Checkpoints written before this parameter existed load with the default. Test: `tests/other/test_output_root.py`.
-  The default is `resources/data` (git-ignored, very large). The output is never deleted automatically: remove the `simulation_*` folders
-  of finished or test runs yourself.
+**Steps.** If `total_time / h` is an integer within `1e-10`, `num_steps = round(total_time / h)` (`0.3 / 0.1` gives 3). Otherwise
+`num_steps = int(total_time / h)`, the run ends **before** `total_time`, and a `UserWarning` is issued. Always choose `total_time` as
+an integer multiple of `h` (see also the `current_time` note in [`evolve()`](sim-evolve)). For choosing `h` see
+[Time-step restriction](#time-step-restriction).
 
-### `sim_units`
+**Order of evolution.** With `NBodyGas`, `Evolution_Class.evolve` raises `ValueError` unless the order is 2. For particles and sinks,
+orders 4 and 6 are **not** a higher-order scheme: the particle drift is called with the kick coefficients of the higher-order ULDM scheme
+(`CONTINUATION.md`, archive, issue 2). Pure ULDM with orders 4 and 6 starts and finishes **[run, N = 32, 10 steps]**; no test or
+benchmark covers it, so its accuracy is **[unverified]**.
 
-A dictionary with four keys; each value is the **name of an astropy unit** (`setup_units`):
+**`output_root`.** Read by the `Scribe` when the evolution engine is built, so set it in the constructor. Stored in checkpoints
+(`simulation_config["output_root"]`): `from_checkpoint` restores it, `start_new_segment` keeps it, `resume` ignores it (it continues in the
+original run folder). Checkpoints older than this parameter load with the default. The default folder is git-ignored and grows quickly;
+output is never deleted automatically. **[test: `tests/other/test_output_root.py`]**
 
-| Key | Meaning | Default |
+#### Units
+
+`sim_units` is a dict with four keys; each value is the **name of an astropy unit**. Supply all four.
+
+| Key | Quantity | Default |
 |---|---|---|
 | `dUnits` | length | `"kpc"` |
 | `tUnits` | time | `"Gyr"` |
 | `mUnits` | mass | `"Msun"` |
-| `eUnits` | unit in which the particle mass `m_s` is given | `"eV"` |
+| `eUnits` | unit of the particle mass `m_s` (energy/c²) | `"eV"` |
 
-From them the class derives `mass_s` (`m_s` converted to `mUnits`), `c`, `G`, `h_bar` and `h_bar_tilde = h_bar / mass_s`
-(`setup_units`). `m_s` (default `2.5e-22`) is the particle mass in `eUnits`/c^2.
-The rest of the code and these docs assume kpc / Msun / Gyr. Other units should work with any names that astropy accepts,
-because all constants are converted through `astropy.units` / `astropy.constants`, but **only the default set has been tested**.
+The class derives `mass_s` (`m_s` in `mUnits`), `c`, `G`, `h_bar` and `h_bar_tilde = h_bar / mass_s`. With the defaults, density is in
+Msun/kpc³ and potential (per unit mass) in kpc²/Gyr². *Code:* `setup_units`.
 
-### `use_units`
+All constants pass through `astropy.units` / `astropy.constants`, so other unit names should work, but **only the default set has been
+tested**, and the rest of the code base and these docs assume kpc / Msun / Gyr.
 
-`use_units=False` sets `h_bar = h_bar_tilde = G = c = mass_s = 1` (end of `setup_units`; the propagator repeats it) and switches off the
-soliton mass rescaling of file profiles (`Wave_function.__init__`). Used for dimensionless tests, e.g. the Sod shock tube
-(`tests/gas/test_gas_sod_shock_tube.py`). Intended for debugging and dimensionless runs (Sod, harmonic oscillator); it probably works for
-the other setups too, but this is not guaranteed.
+**`use_units=False`** sets `h_bar = h_bar_tilde = G = c = mass_s = 1` (end of `setup_units`; the propagator repeats it) and switches off
+the soliton mass rescaling of file profiles (`Wave_function.__init__`). Intended for dimensionless tests (Sod shock tube, harmonic
+oscillator) **[test: `tests/gas/test_gas_sod_shock_tube.py`]**; other setups probably work but are **[unverified]**.
 
-## Physical properties
+#### Physics
 
-| Property | Code name | Expected type | Default |
+| Parameter | Type | Default | Description |
 |---|---|---|---|
-| gravity (Poisson solver) | `use_gravity` | `bool` | `True` |
-| additional static potential | `static_potential` | callable `f(sim) -> CuPy array` | `None` |
-| particle mass | `m_s` | `int` or `float` (also NumPy numbers; stored as `float`), in `eUnits`/c^2 | `2.5e-22` |
-| absorbing boundary (sponge) | `use_sponge` | `bool` | `False` |
-| sponge strength | `sponge_V0` | `int` or `float` (stored as `float`) | `0.6` |
-| self-interaction | `self_int` (attribute `sim.use_self_int`) | `bool` | `False` |
-| scattering length | `a_s` | `int` or `float` (stored as `float`), in cm | `-10e-80` |
-| sink formation | `sink_formation` | `dict` or `None` | `None` |
-| legacy baryon profile | `baryonic_model` | `str` or `None` | `None` |
+| `use_gravity` | `bool` | `True` | Self-consistent gravitational potential (Poisson solver). |
+| `static_potential` | callable `f(sim)` or `None` | `None` | Extra time-independent potential per unit mass; [details](#static-potential). |
+| `m_s` | number | `2.5e-22` | ULDM particle mass in `eUnits`/c². NumPy scalars accepted, stored as `float`. |
+| `use_sponge` | `bool` | `False` | Absorbing layer at the box edge; [details](#sponge-boundary). |
+| `sponge_V0` | number | `0.6` | Sponge strength, stored as `float`. |
+| `self_int` | `bool` | `False` | **Experimental** self-interaction (attribute `sim.use_self_int`). |
+| `a_s` | number | `-10e-80` | Scattering length in **cm** (the literal default is −10⁻⁷⁹ cm), stored as `float`. |
+| `sink_formation` | `dict` or `None` | `None` | Automatic sink formation; [details](#sink-formation-and-accretion). |
+| `baryonic_model` | `str` or `None` | `None` | Legacy shortcut; [details](#legacy-baryonic_model). |
 
-### `use_gravity`
+**`use_gravity=False`** makes the gravitational potential identically zero (*Code:* `Propagator_Class.compute_gravity_potential`): ULDM
+evolves freely and baryons feel no self-consistent field. The static potential stays active. The separate analytic sink potential is
+still computed; its behaviour without gravity is **[unverified]**.
 
-If `False`, the gravitational potential is identically zero (`Propagator_Class.compute_gravity_potential`): ULDM evolves freely
-and baryons feel no field of the box (the sink potential is separate and is still computed, unverified for `use_gravity=False`).
+### Additional switches
 
-### `static_potential`
+Plain attributes, not constructor arguments. Set them on the instance **before** `evolve()`. They are stored in checkpoints and
+`run_config.json` (`simulation_config["class_switches"]`) and restored by `from_checkpoint`; a checkpoint without the key gives the class
+defaults. **[test: `tests/other/test_checkpoint_switches.py`]**
 
-A function that takes **the simulation object** and returns the potential on the grid (CuPy array of shape `(N,)*dim`):
+| Attribute | Default | Effect |
+|---|---|---|
+| `sim.sink_accretion` | `False` | Sinks accrete gas and particles (Bondi; `SinkNBody.bondi_local`) before every step. |
+| `sim.sink_accretion_uldm` | `False` | Together with `sink_accretion`: sinks also absorb ψ; see [ULDM accretion](#sink-formation-and-accretion). |
+| `sim.sink_merging` | `False` | Merge gravitationally bound sinks closer than the merge radius, every step. |
+| `sim.sink_merge_radius` | `None` | Merge radius in length units; `None` = capture radius. |
+| `sim.baryon_time_centered_force` | `False` | Particles and sinks feel the force averaged over the step (order 2 only). |
+| `sim.strict_time_step` | `True` | `True`: a step above the stability limit raises `ValueError`; `False`: warning only. |
+
+**Time-centred force.** Second order in `h` for a time-varying source, at the cost of an extra drift, density deposit and Poisson solve,
+about **1.7×** per step. With the switch off the force is frozen at the start of the step.
+**[test: `tests/particle/test_particle_time_centered_force.py`]**
+
+**Process-wide side effect.** Checkpoint loading also restores `SinkNBody.bondi_local` and `SinkNBody.uldm_cross_section_scale`. These
+are **class** attributes, so loading a checkpoint changes them for every simulation in the Python process.
+
+## Physical models
+
+### Static potential
+
+A callable that receives **the simulation** and returns a **CuPy** array of shape `(N,) * dim`, the potential **per unit mass** (same
+quantity as the gravitational φ, kpc²/Gyr² in default units):
 
 ```python
+omega = 1.0  # inverse time units
+
 def harmonic(sim):
-    x, y, z = [cp.asarray(g) for g in sim.grids]
-    return 0.5 * omega**2 * (x**2 + y**2 + z**2)
+    return 0.5 * omega**2 * sum(g**2 for g in sim.grids)   # sim.grids are CuPy arrays
 
 sim = Simulation_Class(..., static_potential=harmonic)
 ```
 
 What the code does with it:
 
-- **psi**: multiplied by `exp(-i h V / h_bar_tilde)` in the kick (`Propagator_Class.compute_static_potential_propagator`), so $V$ is a
-  potential **per unit mass**, the same quantity as the gravitational potential $\phi$ (kpc^2/Gyr^2 in code units).
-  The propagators are built once, in `Evolution_Class._calculate_coefficients_and_propagators`, so the potential is time independent for psi.
-- **Particles, sinks and gas feel it too.** The real part of the potential is evaluated once (`Evolution_Class.static_potential_field`) and
-  added to the environment potential that all baryon forces are made from (`Evolution_Class._baryon_environment`, also in the gas
-  potential refresh), with `use_gravity=False` as well. psi gets it only through the static propagators, so it is not counted twice.
-  Test: `tests/other/test_static_potential_baryons.py` (particle, sink and gas oscillate in a periodic harmonic well, `K + W` with
-  `W_static` is conserved to a few per cent, limited by the cell-smoothed `W_static` of a CIC-deposited particle).
-  Before this change a test particle in such a well stayed at rest.
-- It is also called by `check_time_step_restriction` and in **every energy record** (`Diagnostics._compute_potential_energy`, term
-  `W_static`, which includes the baryon and sink density). It should therefore be cheap and side-effect free.
-- It is stored once per run as the evaluated field `<run folder>/static_potential.npy`: `from_checkpoint(path)` restores it as a function that returns
-  this field, so no function has to be passed (a `static_potential=f` that is passed takes precedence). A checkpoint written before this
-  change has only the flag and still raises `ValueError` without `static_potential=f`.
-  `start_new_segment(..., static_potential=f)` can change it (the static propagators and the field are rebuilt when the new `Evolution_Class` is made).
+- **ψ:** multiplied by `exp(-i h V / h_bar_tilde)` in the kick. The static propagators are built once when the evolution engine is
+  created. *Code:* `Propagator_Class.compute_static_potential_propagator`, `Evolution_Class._calculate_coefficients_and_propagators`.
+- **Particles, sinks and gas** feel its **real part**: it is evaluated once (`Evolution_Class.static_potential_field`) and added to the
+  environment potential from which all baryon forces are computed (`Evolution_Class._baryon_environment` and the gas potential refresh),
+  also with `use_gravity=False`. ψ gets it only through the static propagator, so it is not counted twice.
+  **[test: `tests/other/test_static_potential_baryons.py`]**: a particle, a sink and gas oscillate in a periodic harmonic well, `K + W`
+  including `W_static` is conserved to a few per cent (limited by the cell-smoothed `W_static` of a CIC-deposited particle).
+- It is **called again** by `check_time_step_restriction` and in **every energy record** (`Diagnostics._compute_potential_energy`, term
+  `W_static`). Keep it cheap, deterministic, time independent and free of side effects.
+- The evaluated field is stored once per run as `<run folder>/static_potential.npy`; see [Checkpoints](#checkpoints).
 
-Sign: the code adds $V$ to the gravitational $\phi$ (and $\phi < 0$ for attraction), so an **attractive potential is negative**,
-e.g. a point mass $V = -GM/r$. A working example is `gravity_potential(simulation, mass_multiplier=1, center=None)` in
-`resources/Functions/Schrodinger_eq_functions.py` (point mass, $V = -GM/r$, regularised at $r=0$ by the cell size; the mass is
-hard-coded to $10^6$ Msun and the centre defaults to the origin; use `functools.partial` or a lambda to set `mass_multiplier` / `center`).
-Not tested for a long time (author's note).
+**Sign.** V is added to φ (φ < 0 for attraction), so an **attractive potential is negative**, e.g. a point mass V = −GM/r. Example:
+`gravity_potential(simulation, mass_multiplier=1, center=None)` in `resources/Functions/Schrodinger_eq_functions.py` (regularised at
+r = 0 by the cell size; mass hard-coded to 10⁶ Msun × `mass_multiplier`; centre defaults to the origin; set the arguments with
+`functools.partial` or a lambda). Not tested for a long time (author's note) **[unverified]**.
 
-### `use_sponge`, `sponge_V0`
+### Sponge boundary
 
-Imaginary absorbing potential near the box edge, to remove waves that would otherwise re-enter through the periodic boundary
-(`Simulation_Class._build_sponge_potential`; reference given in the code: Phys. Rev. D 94, 043513 (2016)):
-$V_s = -\tfrac{i}{2} V_0 [2 + \tanh((r - r_s)/\delta) - \tanh(r_s/\delta)]\,\Theta(r - r_p)$. Spherical around the box centre; with $r_N$ the
-largest half-length of the box: $r_p = \tfrac78 r_N$, $r_s = (r_N + r_p)/2$, $\delta = r_N - r_p$. Stored as `complex64`. It is added to the
-dynamic potential of psi (`Propagator_Class.compute_total_potential`), baryons do not feel it. Experimental (`docs/user_guide.md`).
-`sponge_V0 = 0.6` is the value from that paper. `use_sponge` and `sponge_V0` are properties: assigning on an existing object rebuilds
-`sim.sponge_potential`, which the propagator reads live (`start_new_segment(use_sponge=...)` works too).
-The energy that the sponge removes is booked, see *Energy bookkeeping and the sponge*.
+An imaginary potential near the box edge that absorbs outgoing waves which would otherwise re-enter through the periodic boundary. It
+does not change the periodic boundary condition itself. Spherical around the box centre, using the **largest** box half-length, so in a
+non-cubic box the faces are not covered equally. Stored as `complex64`. It acts on **ψ only**; baryons do not feel it.
+Profile and energy accounting: [Sponge profile and energy accounting](#sponge-profile-and-energy-accounting).
 
-### `self_int`, `a_s`
+`use_sponge` and `sponge_V0` are properties: assigning them on an existing object rebuilds `sim.sponge_potential`, which the propagator
+reads live (`start_new_segment(use_sponge=...)` works too). **Experimental** (see `docs/user_guide.md`): it removes mass and energy from
+the field. *Code:* `Simulation_Class._build_sponge_potential`, `Propagator_Class.compute_total_potential`.
 
-Self-interaction of the ULDM field, with scattering length `a_s` given in **cm** (converted to `dUnits` in
-`Propagator_Class.compute_self_interaction_potential`; the default is literally `-10e-80`, i.e. $-10^{-79}$ cm). **Experimental**: the
-potential `pref*(psi^2 + 2 rho psi)` (`Propagator_Class.get_self_int_potential`) is not understood yet, see known issue 3 in
-`CONTINUATION.md` (archive). Off by default (`tests/other/test_self_int_default.py`); switch it on only if you want it.
+### Self-interaction
 
-### `sink_formation`
+`self_int=True` adds the ULDM self-interaction with scattering length `a_s` in cm (converted to `dUnits` in
+`Propagator_Class.compute_self_interaction_potential`). **Experimental:** the potential `pref*(psi^2 + 2 rho psi)`
+(`Propagator_Class.get_self_int_potential`) is not physically understood yet (`CONTINUATION.md`, archive, issue 3). Leave it off for
+production runs. **[test: `tests/other/test_self_int_default.py`]** (off by default)
 
-`None` (no sink formation) or a dictionary with the configuration of automatic sink creation. One criterion for particles, gas and ULDM
-together; a sink is a cell that stays above a density threshold and consumes the particles and gas around it. Full key table, thresholds
-and behaviour: **`docs/sink_formation.md`**. The most used keys:
+### Sink formation and accretion
+
+`sink_formation` is `None` (no automatic formation) or a configuration dict. One criterion is applied to particles, gas and ULDM together:
+a sink forms in a cell that stays above a density threshold, and it consumes the particles and gas around it. Full reference:
+**[Sink formation](sink_formation.md)**. Most used keys:
 
 | Key | Default | Meaning |
 |---|---|---|
 | `source` | `"both"` | `"baryons"`, `"gas"` or `"both"`: what counts in the density and is consumed |
-| `density_threshold` | `None` | density [Msun/kpc^3] above which a sink forms; overrides the automatic values |
-| `include_uldm` | `True` | add the ULDM density to the compared density |
-| `federrath_checks` | `False` | require a converging, bound region |
-| `dynamic_threshold` | `False` | recompute the Truelove threshold at every check |
-| `consecutive_steps`, `check_interval` | `1`, `10` | threshold must hold for this many checks; check every this many steps |
-| `gas_r_acc_cells` | `2` | accretion radius in cells |
+| `density_threshold` | `None` | Density [Msun/kpc³] above which a sink forms; overrides automatic values |
+| `include_uldm` | `True` | Add the ULDM density to the compared density |
+| `federrath_checks` | `False` | Require a converging, bound region |
+| `dynamic_threshold` | `False` | Recompute the Truelove threshold at every check |
+| `consecutive_steps` | `1` | Threshold must hold for this many checks |
+| `check_interval` | `10` | Check every this many steps |
+| `gas_r_acc_cells` | `2` | Accretion radius in cells |
 
-Unknown keys raise `ValueError` with the closest valid key (`Simulation_Class._validate_sink_config`: the parameters of
-`Evolution_Class.enable_sink_particle_formation` plus `baryon_sigma_floor`, `baryon_NJ`, `gas_NJ`, `gas_cs_floor`, `gas_cs_truelove`, `gas_mode`,
-`merge_r_cells`, `merge_interval`), in the constructor, `enable_sink_particle_formation` and `start_new_segment`. If no density threshold is
-given or can be resolved (and `dynamic_threshold` is off), `initialize_simulation` prints a boxed warning "sinks will never form" with the reason.
-Test: `tests/other/test_sink_config_validation.py`.
+```python
+sim.enable_sink_particle_formation(
+    source="baryons", density_threshold=1e5,
+    consecutive_steps=5, check_interval=10,
+)
+```
 
-The dict is copied (`sim._sink_cfg`) and, in `initialize_simulation`, the automatic thresholds are written into it. It can be set or
-changed later with `Simulation_Class.enable_sink_particle_formation(**cfg)` (merges into the stored dict, applies at once if the evolution
-exists) or `start_new_segment(sink_formation=...)`.
+- **Validation.** Unknown keys raise `ValueError` with the closest valid key, in the constructor, `enable_sink_particle_formation` and
+  `start_new_segment`. Valid keys: the parameters of `Evolution_Class.enable_sink_particle_formation` plus `baryon_sigma_floor`,
+  `baryon_NJ`, `gas_NJ`, `gas_cs_floor`, `gas_cs_truelove`, `gas_mode`, `merge_r_cells`, `merge_interval`.
+  *Code:* `Simulation_Class._validate_sink_config`. **[test: `tests/other/test_sink_config_validation.py`]**
+- **Automatic thresholds** are resolved in `initialize_simulation` from the gas sound speed or the particle velocity dispersion, so add
+  those components **before** `evolve()`. For particle thresholds from velocity dispersion without an explicit threshold,
+  `baryon_sigma_floor` is required. If no threshold can be resolved and `dynamic_threshold` is off, initialization prints a boxed warning
+  "sinks will never form" with the reason.
+- The dict is copied to `sim._sink_cfg` and the resolved thresholds are **written into it**, so a resolved value stays explicit after
+  `from_checkpoint` and `start_new_segment` (it is not recomputed).
 
-### Class-level switches (set on the instance before `evolve`; not constructor arguments, stored in checkpoints)
+**Accretion** is configured separately by the [switches](#additional-switches). With `sink_accretion` **and** `sink_accretion_uldm`,
+sinks absorb ψ at the rate 16π(GM/c²)²cρ (arXiv:2309.02482; *Code:* `SinkNBody.accrete_from_uldm`).
+`SinkNBody.uldm_cross_section_scale` multiplies this rate: 1 is physical (negligible for a 10⁸ Msun soliton); any other value changes
+the physics. The energy taken from ψ is booked into `E_diss` (`sink.E_diss_uldm_total`). Example: `examples/uldm_accretion_bh.py`.
 
-The values (with `SinkNBody.bondi_local` and `SinkNBody.uldm_cross_section_scale`) are written to the checkpoint manifest and `run_config.json`
-(`checkpointing.simulation_config`, key `class_switches`) and restored by `from_checkpoint`; a checkpoint without the key gives the class defaults.
-The `SinkNBody` attributes are class attributes, so loading sets them for the whole process. Test: `tests/other/test_checkpoint_switches.py`.
+### Legacy `baryonic_model`
 
-| Switch | Default | Meaning |
-|---|---|---|
-| `sim.sink_accretion` | `False` | sinks eat gas and particles (Bondi; `SinkNBody.bondi_local`) before every step |
-| `sim.sink_accretion_uldm` | `False` | together with `sink_accretion`: sinks also absorb $\psi$ (`SinkNBody.accrete_from_uldm`, rate $16\pi (GM/c^2)^2 c\rho$, arXiv:2309.02482). `sink.uldm_cross_section_scale` multiplies the rate (1 = physical, which is negligible for a $10^8\,M_\odot$ soliton). The energy taken from $\psi$ is booked into `E_diss` (`sink.E_diss_uldm_total`). Example: `examples/uldm_accretion_bh.py` |
-| `sim.sink_merging`, `sim.sink_merge_radius` | `False`, `None` | merge bound sinks closer than the radius [kpc] at every step (`None` = capture radius) |
-| `sim.baryon_time_centered_force` | `False` | particles and sinks feel the force averaged over the step (order 2 only): second order in $h$, ~1.7x dearer per step (`tests/particle/test_particle_time_centered_force.py`) |
-| `sim.strict_time_step` | `True` | a step above the stability limit raises `ValueError` (`tests/other/test_time_step_strict.py`) |
+If a string is given, `__init__` adds `Baryons(self, N_particles=5000, total_mass=53090, init_profile=baryonic_model)`. Prefer an explicit
+`sim.add_baryons(Baryons(...))`. The shortcut itself is not restored by `from_checkpoint`; its particles are.
 
-**Energy bookkeeping and the sponge.** `E_tot_cons` (column of `energy.csv`) is `K_total + W + U_iso + E_diss`; `E_diss` sums the
-energy dissipated by sinks (kinetic, formation, merging, absorbed from psi) and, with `use_sponge=True`, the energy removed by the sponge
-(`sim.E_diss_sponge_total`). The sponge is the factor `exp(dt Im(V_s) / h_bar_tilde)` in the kick; after every kick
-`Evolution_Class._book_sponge_energy` adds `E(psi / factor) - E(psi)` (K by one FFT pair, W from the density change with one Poisson solve;
-with sinks present it evaluates the full energy twice). psi is not changed (bitwise equal to a run without the bookkeeping, checked); the
-cost is about 1.5x per step with the sponge on (N = 48, no sinks). The sum is stored in checkpoints (`E_diss_sponge_total` in the manifest,
-absent = 0) and continues after `resume`. Test: `tests/other/test_sponge_energy.py` (a kicked soliton leaves through the sponge: the worst
-deviation of `E_tot_cons` is 1.9e-4 with the bookkeeping, 1.3e-3 without it, 0.8e-4 for the same run without the sponge; it converges with `h`).
-
-Example of a sandbox with everything Gaussian (ULDM + stars + gas, sink formation on, `include_uldm=False`): `examples/dwarf_sandbox.py`.
-
-### `baryonic_model`
-
-Legacy shortcut: if a string is given, `Baryons(self, N_particles=5000, total_mass=53090, init_profile=baryonic_model)` is
-added automatically (in `__init__`). Prefer `sim.add_baryons(Baryons(...))` with explicit numbers. Not restored by `from_checkpoint`
-(the particles themselves are).
-
-## Objects owned by the simulation
-
-| Attribute | Class | Created by |
-|---|---|---|
-| `sim.wave_functions` | list of `Wave_function`, the components of the added {py:class}`Wave_vector_class <resources.Classes.Wave_vector_class.Wave_vector_class>` | `add_wave_vector`, filled by `initialize_simulation` |
-| `sim.baryonic_matter` | list of {py:class}`Baryons <resources.Classes.Nbody_classes.Baryonic_N_body.Baryons>`, {py:class}`NBodyGas <resources.Classes.Nbody_classes.NBodyGas.NBodyGas>`, {py:class}`SinkNBody <resources.Classes.Nbody_classes.Sink_N_Body.SinkNBody>` | `add_baryons` (and sink formation) |
-| `sim.propagator` | {py:class}`Propagator_Class <resources.Classes.Propagator_Class.Propagator_Class>`: FFT propagators, Poisson solver | `initialize_simulation` |
-| `sim.evolution` | {py:class}`Evolution_Class <resources.Classes.Evolution_Class.Evolution_Class>`: the time loop | `initialize_simulation` |
-
-The simulation owns the evolution, which in turn owns the {py:class}`Scribe <resources.Classes.Scribe_Class.Scribe>` (all
-output) and the {py:class}`Diagnostics <resources.Classes.Diagnostics_Class.Diagnostics>` (energies). They are reached as
-`sim.evolution.scribe` and `sim.evolution.diagnostics` (`Evolution_Class.__init__`).
-`sim.propagator` and `sim.evolution` are `None` until `initialize_simulation()` has run. After `evolve` the simulation also holds
-`combined_psi`, `snapshot_directory`, `accessible_times`, `wave_values`, `current_step`, `current_time`.
-
-## Methods
+## Public API
 
 ### `add_wave_vector(wave_vector)`
 
-Adds a ULDM field. Accepts
+Adds a ULDM field. Returns `None`. Accepts:
 
 - a `Wave_vector_class` instance (the normal case), or
-- a `list` of `Wave_function` objects; they are appended to `sim.wave_functions` as they are, **without** summing. A single `Wave_function`
-  outside a list is not accepted (raises `ValueError`).
+- a `list` of `Wave_function` objects, appended to `sim.wave_functions` **as they are**, without summation or type validation.
 
-A spin-$s$ wave vector has $2s+1$ components, each a separate wave function propagated on its own. You can add as many wave vectors as you
-like; vectors of the **same spin are summed component by component** (the first object is modified in place, and its component objects
-are shared with the `Wave_vector_class` you passed), vectors of different spin stay separate. The sum is a coherent superposition of
-amplitudes, so the mass of the sum is not the sum of the masses where the fields overlap, and the relative phase of two vectors matters:
-each vector gets a random polarization coefficient and phase unless `random_seed`, `polarization_coefficients` or `polarization_phases`
-are given (`Wave_vector_class`). The wave functions are collected in
-`initialize_simulation` (not before). Any error while adding is re-raised as `ValueError`.
+A single `Wave_function` outside a list is not accepted. Any error while adding is re-raised as `ValueError`.
 
-| Added | Wave functions in the run |
-|---|---|
+A spin-s vector has 2s+1 components, each propagated as a separate wave function. **Vectors of the same spin are summed component by
+component** (coherent superposition, `psi +=` in place on the first vector, whose component objects stay shared with the
+`Wave_vector_class` you passed); vectors of different spin stay separate.
+
+| Added before initialization | Wave functions in the run |
+|---|---:|
 | spin 0 | 1 |
 | spin 0 + spin 0 | 1 (summed) |
-| spin 0 + spin 1 | 1 + 3 = 4 |
-| 3 x spin 1 | 3 (summed) |
+| spin 0 + spin 1 | 4 |
+| 3 × spin 1 | 3 (summed) |
 
-(Run 2026-11-23: counts `[0] -> 1`, `[0, 0] -> 1`, `[0, 1] -> 4`, `[1, 1, 1] -> 3` in `len(sim.wave_functions)` after
-`initialize_simulation()`; no test checks it. The comment in `tests/spin/spin_gravity_comparison.py` agrees: "add_wave_vector merges equal spins".)
-The `desired_soliton_mass` rescaling happens in `Wave_function.__init__` only if `packet_type` is an existing file and `use_units=True`.
+**[run, 2026-11-23]**: `len(sim.wave_functions)` after `initialize_simulation()`; no test checks it.
+
+- Overlapping vectors interfere, so the total mass is **not** the sum of the masses, and the relative phase matters. Each vector gets a
+  random polarization coefficient and phase unless `random_seed`, `polarization_coefficients` or `polarization_phases` are given.
+- Wave functions are collected into `sim.wave_functions` only in `initialize_simulation()`; add everything that should be combined before.
+- `desired_soliton_mass` rescaling happens only if `packet_type` is an existing file **and** `use_units=True`.
+- The `mass` argument of the wave function is ignored; the particle mass is `m_s` of the simulation.
 
 ### `add_baryons(system)`
 
-Accepts `Baryons`, `NBodyGas` or `SinkNBody`, or a list of them (anything else raises `TypeError`). The object must have been created with this
-simulation, otherwise `ValueError`. Moving a component between simulations is not supported (a component keeps a reference to the grid,
-units and propagators of the simulation that built it): create it with the simulation it is going to be added to.
+Accepts `Baryons`, `NBodyGas`, `SinkNBody`, or a list of them; returns `None`. Other types raise `TypeError`. The object must have been
+**created with this simulation** (it keeps references to its grid, units and propagators), otherwise `ValueError`. Components are
+appended, not copied.
 
 ### `add_external_density(rho)`
 
-Replaces the density that sources gravity by a fixed array `rho` (sets `sim.external_density` and `sim.overwrite_density = True`). Every
-Poisson solve (`Propagator_Class.solve_poisson`) then uses `rho` **instead of** the density of the wave functions and baryons, so psi
-and the particles move in the potential of `rho` only.
+Replaces the density that sources gravity by a fixed array (sets `sim.external_density` and `sim.overwrite_density = True`). Every Poisson
+solve (`Propagator_Class.solve_poisson`) then uses `rho` **instead of** the density of wave functions and baryons. Returns `None`.
 
-What it expects (nothing is validated, the code just uses it):
+Nothing is validated; the array must be:
 
-- a **CuPy** array (the solver calls `cp.mean` and `cp.fft.fftn` on it),
-- shape `(N,) * dim`, the same as the grid,
-- real, in Msun/kpc^3 (the potential is $-4\pi G\,\rho_k / k^2$); the mean is subtracted before the solve, so a constant offset has no effect,
+- a **CuPy** array (the solver calls `cp.mean` and `cp.fft.fftn`),
+- of shape `(N,) * dim`,
+- real, in mass/volume units (potential −4πG ρ_k / k²); the mean is subtracted, so a constant offset has no effect,
 - fixed in time. It is saved in checkpoints and restored by `from_checkpoint`.
 
 ### `initialize_simulation()`
 
-Prepares everything that `evolve` needs: collects the wave vectors into `sim.wave_functions` (skipped when `is_restart`), runs the
-time-step check, creates `sim.propagator` and `sim.evolution` (which owns the `Scribe` and the `Diagnostics`) and, if `sink_formation`
-is set, resolves the sink thresholds and enables sink formation. It is not necessary to call it: `evolve()` calls it itself.
+Collects pending wave vectors into `sim.wave_functions` (skipped when `is_restart`), creates `sim.propagator` and `sim.evolution` (which
+owns the `Scribe` and `Diagnostics`), runs the [time-step check](#time-step-restriction) with the initial gravitational potential and, if
+`sink_formation` is set, resolves thresholds and enables formation. Returns `None`.
 
-Exists for the possibility of modifying the objects it creates before the run starts. The output folder no longer needs it:
-pass `Simulation_Class(..., output_root="my_runs")`. Overriding `Scribe.output_root` after this call still works (it
-overrides the simulation value; it is not stored in checkpoints). The run folder is created when the evolution starts
-(`Scribe.setup_directories`, called from `Evolution_Class.evolve`), so the override must come before that. Then start the run through
-`sim.evolution.evolve`, **not** `sim.evolve` (that would call `initialize_simulation` again and build a new `Scribe`):
+You do not need to call it; `evolve()` does. It exists so you can modify the created objects before the run. `sim.evolve()` then reuses
+them instead of building new ones **[run, 2026-11-24]**:
 
 ```python
 sim.initialize_simulation()
-sim.evolution.scribe.output_root = "my_runs"
-sim.evolution.evolve(sim.wave_functions, save_every=50)
+sim.evolution.scribe.output_root = "my_runs"          # must come before the run starts
+sim.evolve(save_every=50)                              # keeps sim.evolution; sets combined_psi, snapshot_directory, ...
 ```
 
-This is the pattern used in `tests/spin/spin_gravity_comparison.py`. When you call `sim.evolution.evolve` directly, `combined_psi`,
-`snapshot_directory`, `accessible_times`, `current_step` and `current_time` are **not** set on the simulation.
+Calling `sim.evolution.evolve(sim.wave_functions, save_every=50)` directly (the pattern of `tests/spin/spin_gravity_comparison.py`) also
+works, but then `combined_psi`, `snapshot_directory`, `accessible_times`, `current_step` and `current_time` are **not** set on the
+simulation. A `Scribe.output_root` override is not stored in checkpoints; for the output location alone, pass `output_root=` to the
+constructor.
 
+(sim-evolve)=
 ### `evolve(save_every=None, start_step=0, diagnostics_every=3)`
 
-Runs the simulation: `initialize_simulation()` followed by `Evolution_Class.evolve`, then stores `combined_psi`, `wave_values`,
-`snapshot_directory`, `accessible_times`, `current_step = num_steps`, `current_time = total_time` on the simulation and returns the list
-of final wave functions. `start_step` is used internally by `resume`; do not set it yourself.
-`save_every`: snapshot (and checkpoint) when `(step + 1) % save_every == 0`, plus the initial state at t = 0 and a checkpoint of the final
-step; `None` (default) means `max(1, num_steps // 5)`, about 5 snapshots; `1` saves every step (`docs/user_guide.md`, section 3). `diagnostics_every`: an energy record every this many steps
-(independent of snapshots).
+Runs `initialize_simulation()` and `Evolution_Class.evolve`, stores `combined_psi`, `wave_values`, `snapshot_directory`,
+`accessible_times`, `current_step = num_steps` and `current_time = total_time` on the simulation, and returns the list of final
+`Wave_function` objects.
+
+| Parameter | Meaning |
+|---|---|
+| `save_every` | Snapshot + checkpoint when `(step + 1) % save_every == 0`. `None` → `max(1, num_steps // 5)` (≈ 5 snapshots); `1` saves every step. |
+| `start_step` | Internal, used by `resume()`. Do not set it. |
+| `diagnostics_every` | Energy record every this many steps, independent of snapshots. |
+
+A fresh run also saves the initial state at t = 0 and writes a checkpoint of the final step even if it is not a regular save step.
+
+> **Known issue:** `current_time` is set to `total_time`, not `num_steps * h`. If `total_time` is not a multiple of `h` (the
+> `UserWarning` case), it reports a later time than the run actually reached.
+
+Calling `sim.evolve()` a second time on the same object builds a new propagator, evolution engine and run folder **[run, 2026-11-24]**
+and starts again at step 0 from the current wave functions; its numerical meaning is **[unverified]**. Use `start_new_segment()` to
+continue a finished run.
 
 ### `get_wave_function_at_time(time)`
 
-Returns the saved wave function at a saved time (delegates to `Evolution_Class.get_wave_function_at_time`, sum of all components);
-raises `ValueError` before the evolution exists. *Unverified* beyond reading the delegation.
+Returns the saved wave function (sum of all components) at a saved time, by delegation to `Evolution_Class.get_wave_function_at_time`.
+Raises `ValueError` before the evolution engine exists. **[unverified]** beyond reading the delegation.
 
 ### `enable_sink_particle_formation(**cfg)`
 
-See `sink_formation` above and `docs/sink_formation.md`.
+Merges `cfg` into the stored sink configuration, validates keys, resolves automatic thresholds and applies the configuration at once if
+the evolution engine exists. Returns `None`. See [Sink formation and accretion](#sink-formation-and-accretion).
+
+## Simulation state and output
+
+| Attribute | Meaning |
+|---|---|
+| `grids` | List of `dim` **CuPy** coordinate arrays, shape `(N,) * dim`, `indexing="ij"`. Use `cp.asnumpy` for NumPy code. |
+| `dx` | List of per-axis spacings. |
+| `dV` | Cell volume. |
+| `wave_vectors` | Pending wave components grouped by spin (before initialization). |
+| `wave_functions` | `Wave_function` objects used for evolution (filled by `initialize_simulation`). |
+| `baryonic_matter` | Attached `Baryons`, `NBodyGas`, `SinkNBody` (including sinks formed during the run). |
+| `propagator` | `Propagator_Class` (FFT propagators, Poisson solver); `None` before initialization. |
+| `evolution` | `Evolution_Class` (time loop); `None` before initialization. Owns `scribe` (output) and `diagnostics` (energies). |
+| `combined_psi` | Final wave-function **list** returned by `evolve()`. |
+| `snapshot_directory` | Run output folder. |
+| `accessible_times` | Saved snapshot times. |
+| `wave_values` | Wave output metadata from the `Scribe`. |
+| `current_step`, `current_time` | Endpoint after `evolve()` (see the known issue above). |
+
+**Output files.** Run folders are `<output_root>/simulation_<timestamp>`, created when the evolution starts (`Scribe.setup_directories`).
+Energies go to `energy.csv`. With `save_max_vals=True`, the maximum total density is recorded every step and `max_values.csv` is rewritten
+with every energy record and at the end (`Evolution_Class.compute_total_energy`, `_finalize_evolution`). `max_locations.txt` (position of
+the density maximum, `dim == 3` only) is written regardless of the flag.
 
 ## Restart and continuation
 
-Two different situations, two tools. Both start from a **checkpoint** of an earlier run.
+Both tools start from a checkpoint (or, for `start_new_segment`, a simulation that has just finished in the same script).
 
-| | `resume` | `start_new_segment` |
+| | `resume()` | `start_new_segment()` |
 |---|---|---|
-| Use when | the run crashed or was killed | the run finished and you want to go on, or go on with something changed |
-| Needs | any checkpoint | a checkpoint of the **final** step (a loaded one with `current_step < num_steps` is refused) or a simulation that just finished `evolve` in the same script |
-| Output | same folder (or `output_directory`) | a new folder |
-| Time argument | `until`: absolute end time | `total_time`: **new duration**, counted from the end of the old run |
-| Can change | only the end time, `save_every`, `diagnostics_every` | `h`, `order_of_evolution`, `use_gravity`, `static_potential`, `use_sponge`, `sponge_V0`, `save_max_vals`, `self_int`, `a_s`, `sink_formation` |
+| Use when | the run crashed / was killed, or you extend from an intermediate step | the run finished; go on, possibly with changed physics |
+| Starting state | any checkpoint except the final step | the **final** state (a loaded checkpoint with `current_step < num_steps` is refused) |
+| Output | the same run folder (or `output_directory`) | a new run folder under `output_root` |
+| Time argument | `until`: **absolute** end time | `total_time`: **new duration**, counted from the old end |
+| Can change | end time, `save_every`, `diagnostics_every` | `h`, `order_of_evolution`, `use_gravity`, `static_potential`, `use_sponge`, `sponge_V0`, `save_max_vals`, `self_int`, `a_s`, `sink_formation` |
+| Starts integration | yes (calls `evolve()` itself) | no; call `evolve()` afterwards |
 
-Examples: `examples/resume_aborted_simulation.py`, `examples/start_new_segment.py`, `examples/add_sink_after_relaxation.py`; runnable
-versions in *Recipes*. Both paths are exercised by the reference benchmarks (`chats_playground.py`, `check_endpoint_segments` and the
-restart comparison) and `tests/other/test_output_root.py` covers the output folder of both.
+Examples: `examples/resume_aborted_simulation.py`, `examples/start_new_segment.py`, `examples/add_sink_after_relaxation.py`,
+`examples/dwarf_sandbox.py`; runnable versions in [Recipes](#recipes). Both paths are exercised by the reference benchmarks
+(`chats_playground.py`, `check_endpoint_segments`, restart comparison). **[test: `tests/other/test_output_root.py`]** (output folders)
 
 ### Checkpoints
 
-`evolve` writes a checkpoint at every save step (`save_every`) and at the final step (`save_checkpoint` in `checkpointing.py`) into
-`<run folder>/checkpoints/step_XXXXXXXX/`; `checkpoints/latest.json` points to the newest one. A checkpoint holds the constructor
-arguments (`simulation_config`), all wave functions (`complex128` arrays; older `complex64` checkpoints stay `complex64`, `CONTINUATION.md` issue 7;
-psi is not copied: the manifest names the `wf_<i>_snapshot_at_time_<t>.npy` of the same step in the run folder, as a bare file name relative to the run folder, so the
-whole run folder must be kept and copied together; checkpoints written without a matching snapshot, and older ones, hold `wave_<i>.npy` instead), the baryonic
-components (`Baryons`, `NBodyGas`, `SinkNBody`; any other type raises `TypeError`), the external density and the state of the `Scribe`.
-Components are rebuilt from the attributes listed in `_save_component` / `_restore_component`; an attribute outside those lists
-is not restored (whether a gas setting outside the list matters is *unverified*). The checkpoint also holds the class-level switches
-(in `simulation_config`), `E_diss_sponge_total` and the `SinkNBody` energy `E_diss_uldm_total` (so `E_tot_cons` continues after `resume`; absent in
-older checkpoints = 0). The evaluated `static_potential` is written **once per run** as `<run folder>/static_potential.npy` (at the first checkpoint, from
-`Evolution_Class.static_potential_field`; the user's function is not called again) and the manifest names it relative to the run folder
-(`static_potential_run_file`), like the psi snapshots, so the whole run folder must be kept. Checkpoints of the older layout (the file inside the
-checkpoint folder, key `static_potential_file`) still load. Test: `tests/other/test_checkpoint_extras.py`.
-Not in the checkpoint: `baryonic_model`.
+Written at every save step and at the final step into `<run>/checkpoints/step_XXXXXXXX/`; `checkpoints/latest.json` points to the newest.
+*Code:* `save_checkpoint` / `load_checkpoint` in `checkpointing.py`.
+
+A checkpoint contains:
+
+- the constructor arguments (`simulation_config`, including `output_root` and `class_switches`);
+- the wave functions as `complex128` (older checkpoints stay `complex64`, `CONTINUATION.md` issue 7). ψ is **not copied**: the manifest
+  names the `wf_<i>_snapshot_at_time_<t>.npy` of the same step, relative to the run folder. Older checkpoints, and those without a
+  matching snapshot, hold `wave_<i>.npy` instead;
+- `Baryons`, `NBodyGas`, `SinkNBody` (other types raise `TypeError`), rebuilt from the attributes listed in `_save_component` /
+  `_restore_component`. Attributes outside those lists are not restored; whether that matters for any gas or sink setting is
+  **[unverified]**;
+- the external density, the `Scribe` state;
+- energy counters `E_diss_sponge_total` and `E_diss_uldm_total` (absent in older checkpoints = 0), so `E_tot_cons` continues after
+  `resume`;
+- the evaluated static potential, written **once per run** as `<run>/static_potential.npy` at the first checkpoint from
+  `Evolution_Class.static_potential_field` (the function is not called again), referenced by `static_potential_run_file`. The older
+  layout (file inside the checkpoint folder, key `static_potential_file`) still loads.
+
+**Keep and copy the whole run folder together**: checkpoints reference files outside their own subfolder.
+Not in the checkpoint: `baryonic_model`. **[test: `tests/other/test_checkpoint_extras.py`]**
 
 ### `Simulation_Class.from_checkpoint(path, static_potential=None, output_directory=None)`
 
-Rebuilds the simulation from a checkpoint (`checkpointing.load_checkpoint`).
+Rebuilds a simulation from a checkpoint.
 
 - `path`: the run folder, its `checkpoints/` folder, one `step_*` folder, `manifest.json` or `latest.json`. Run folder and
   `checkpoints/` mean the newest checkpoint (`_resolve_manifest`).
-- `static_potential`: not needed (the stored field is used); a function that is passed takes precedence. A checkpoint written before the
-  field was stored needs it and raises `ValueError` otherwise.
-- `output_directory`: where the files written from now on go. By default the original run folder; a new folder is created
-  if needed. Earlier snapshots are not copied.
-- `output_root` is stored and restored (see above); `output_directory` only changes where this continuation writes.
-- The class-level switches are restored from the manifest (class defaults for an older checkpoint).
-- The returned simulation has `is_restart = True`, `current_step`, `current_time` from the manifest, and `snapshot_directory` set.
+- `static_potential`: optional; the stored field is used. A function passed here takes precedence. Checkpoints written before the field
+  was stored contain only the flag and raise `ValueError` unless you pass the function.
+- `output_directory`: where output from now on goes (default: the original run folder; created if needed). Earlier snapshots are not
+  copied. `output_root` is restored independently.
+- Class-level switches are restored (class defaults for older checkpoints), including the process-wide `SinkNBody` attributes.
+
+The returned object has `is_restart = True`, `current_step` and `current_time` from the manifest, and `snapshot_directory` set.
 
 ### `resume(until=None, save_every=None, diagnostics_every=None)`
 
-For a run that stopped. Continues from the loaded step in the same folder and calls `evolve()` itself (no separate call is needed):
+Continues a simulation loaded with `from_checkpoint()` and returns the final wave-function list. Raises `ValueError` if the simulation was
+not created by `from_checkpoint`.
 
 ```python
 sim = Simulation_Class.from_checkpoint("resources/data/simulation_...")
-sim.resume(save_every=50)             # to the original end time
-sim.resume(until=2.0)                 # or to a later time
+sim.resume(save_every=50)       # to the original end time
+# or: sim.resume(until=2.0)     # to a later absolute time
 ```
 
-- `until` must be an integer multiple of `h` and later than the checkpoint step.
-- `save_every` and `diagnostics_every` default to the values of the original run.
-- A checkpoint of the **final** step cannot be extended to a longer time (the integrator has already applied its closing
-  half-step): `ValueError` (run); resume from an earlier checkpoint or use `start_new_segment`.
-- It raises `ValueError` unless the simulation was made by `from_checkpoint`.
-- Running `resume` on an earlier checkpoint of a finished run **writes into the same run folder** (a new `checkpoints/step_*` for the same
-  step gets a random suffix: `step_XXXXXXXX_<hex>`).
+- `until` must be an integer multiple of `h` and later than the checkpoint.
+- `save_every` and `diagnostics_every` default to the original values.
+- A **final-step** checkpoint cannot be extended: the integrator has already applied its closing half-step → `ValueError` **[run]**.
+  Use `start_new_segment()` or resume from an earlier checkpoint.
+
+> **Caution:** resuming an earlier checkpoint of a finished run **writes into the original run folder**. **[run, 2026-11-24]** (resume from
+> step 5 of a 10-step run): nothing is deleted and the existing snapshots are bitwise unchanged, but the re-run interval is **appended again**
+> to `energy.csv` and `max_locations.txt` (duplicate time rows), a new checkpoint for an existing step gets a random suffix
+> (`step_XXXXXXXX_<hex>`), `checkpoints/latest.json` points to it and `run_config.json` gets a new lifecycle entry. Pass
+> `output_directory=` to `from_checkpoint` to keep the original files untouched.
 
 ### `start_new_segment(total_time, **changes)`
 
-Takes the **final state** of a finished run as the initial condition of a new run, with a new output folder. With unchanged physics it
-is the same as one uninterrupted run up to rounding.
+Uses the final state of a finished run as the initial condition of a new run in a new folder. Returns the same simulation, modified in
+place. With unchanged physics it is equivalent to one uninterrupted run up to rounding (the endpoint half-kicks compose).
 
-- Only the parameters in the table above can be changed; anything else (`dim`, `N`, `boundaries`, units) raises `ValueError`
-  because it would need a remapping of the state.
-- `total_time` is the **new duration** and must be an integer multiple of `h` (the new `h` if given), otherwise `ValueError` (run).
-- It returns the simulation itself, and the changes are remembered in `sim._run_parameter_changes` (written to `run_config.json`).
-- Components can be added before `evolve()`; the standard recipe in this project is "relax first, then switch on baryons".
-- It also works on a simulation that has just finished `evolve()` in the same script; the source is then `sim.snapshot_directory`
-  (run, Recipe 2).
-- For an unfinished loaded run use `resume`: a checkpoint with `current_step < num_steps` is refused.
-- Resets `propagator`, `evolution`, `snapshot_directory`, `accessible_times`; the sponge potential is rebuilt (so `use_sponge` and
-  `sponge_V0` changes take effect). Class-level switches keep the values set on the object.
+- `total_time` is the **new duration** and must be an integer multiple of `h` (the new `h` if given), else `ValueError` **[run]**.
+- Only the parameters in the table above can be changed; `dim`, `N`, `boundaries` or units raise `ValueError` (they would need remapping).
+- Works on a simulation that has just finished `evolve()` in the same script; the source is then `sim.snapshot_directory` **[run]**.
+- Resets step and time to zero, `propagator`, `evolution`, `snapshot_directory`, `accessible_times`; the sponge is rebuilt. Wave
+  functions, baryonic components and class-level switches are kept.
+- Changes are recorded in `sim._run_parameter_changes` and written to `run_config.json`.
+- Components may be added before the next `evolve()` ("relax first, then switch on baryons" is the standard recipe here).
 
 ## Recipes
 
-Complete minimal runs (N = 32, a few steps; run on 2026-11-23 on a GPU in under a minute each, with `output_root` pointing to a
-scratch folder). Each needs CuPy and a GPU; run from the repository root. `output_root="resources/data"` is the default and can be
-dropped. Delete the `simulation_*` folders you create.
+Complete minimal runs (N = 32, a few steps; each ran on 2026-11-23 on a GPU in under a minute **[run]**). Run from the repository root and
+delete the `simulation_*` folders you create.
 
 ### Recipe 1: pure ULDM
 
@@ -449,59 +513,140 @@ dropped. Delete the `simulation_*` folders you create.
 from resources.Classes.Simulation_Class import Simulation_Class
 from resources.Classes.Wave_vector_class import Wave_vector_class
 
-sim = Simulation_Class(dim=3, boundaries=[(-10.0, 10.0)] * 3, N=32, total_time=0.02, h=0.001,
-                       use_sponge=False, output_root="resources/data")
+sim = Simulation_Class(dim=3, boundaries=[(-10.0, 10.0)] * 3, N=32,
+                       total_time=0.02, h=0.001)
 sim.add_wave_vector(Wave_vector_class(
     simulation=sim, packet_type="resources/solitons/GroundState(1).dat",
     means=[0, 0, 0], st_deviations=[0.5] * 3, momenta=[0, 0, 0],
     mass=1, omega=1, spin=0, desired_soliton_mass=5.0e7, random_seed=42))
 sim.evolve(save_every=10)
-print(sim.snapshot_directory, sim.accessible_times)      # ... [0, 0.01, 0.02]
+print(sim.snapshot_directory, sim.accessible_times)   # ... [0, 0.01, 0.02]
 ```
 
-### Recipe 2: relax, then add a sink (`start_new_segment`)
+### Recipe 2: relax, then add a sink
 
 ```python
 from resources.Classes.Nbody_classes.Sink_N_Body import SinkNBody
-# ... `sim` from Recipe 1, after sim.evolve(...) (or: sim = Simulation_Class.from_checkpoint(<run folder of a finished run>))
+# `sim` from Recipe 1 after evolve(), or
+# sim = Simulation_Class.from_checkpoint(<run folder of a finished run>)
 
-sim.start_new_segment(total_time=0.01, h=0.001)          # NEW duration, not absolute time; returns sim
-sink = SinkNBody(simulation=sim, N_sinks=1, initial_masses=[1.0e7],
-                 initial_positions=[[0.0, 0.0, 0.0]], initial_velocities=[[0.0, 0.0, 0.0]])
-sim.add_baryons(sink)
-sim.sink_accretion = True                                # optional; off by default; stored in checkpoints and run_config.json
-sim.evolve(save_every=5)                                 # writes a NEW folder; accessible_times [0, 0.005, 0.01]
+sim.start_new_segment(total_time=0.01, h=0.001)        # NEW duration; returns sim
+sim.add_baryons(SinkNBody(
+    simulation=sim, N_sinks=1, initial_masses=[1.0e7],  # Msun
+    initial_positions=[[0.0, 0.0, 0.0]],                # kpc
+    initial_velocities=[[0.0, 0.0, 0.0]]))
+sim.sink_accretion = True                               # optional
+sim.evolve(save_every=5)                                # new folder; times [0, 0.005, 0.01]
 ```
 
-The sink is created after the relaxation run; its mass is in Msun, positions in kpc.
-
-### Recipe 3: restart (`from_checkpoint` + `resume`) and continuation
+### Recipe 3: restart and continuation
 
 ```python
 from resources.Classes.Simulation_Class import Simulation_Class
 
-run = sim.snapshot_directory                             # folder of a run made with save_every=10, 20 steps (Recipe 1)
-# the run was killed / you want to extend it from an intermediate step:
-sim = Simulation_Class.from_checkpoint(run + "/checkpoints/step_00000010")   # or just `run` = newest checkpoint
-sim.resume(until=0.03, save_every=10)                    # calls evolve() itself; same folder; times [0, 0.01, 0.02, 0.03]
+run = sim.snapshot_directory          # Recipe 1 run: save_every=10, 20 steps
 
-# the run is finished and you want to go on (new folder, new duration):
-sim = Simulation_Class.from_checkpoint(run)              # newest checkpoint = final step of the run
-sim.start_new_segment(total_time=0.01)                   # keeps h; call evolve() afterwards
+# extend from an intermediate step (same folder):
+sim = Simulation_Class.from_checkpoint(run + "/checkpoints/step_00000010")
+sim.resume(until=0.03, save_every=10) # times [0, 0.01, 0.02, 0.03]
+
+# the run is finished, go on (new folder, new duration):
+sim = Simulation_Class.from_checkpoint(run)   # newest checkpoint
+sim.start_new_segment(total_time=0.01)        # keeps h
 sim.evolve(save_every=10)
 ```
 
-Notes: after the first `resume(until=0.03)` the newest checkpoint of `run` is the step 30 one, so `from_checkpoint(run)` then loads that
-(Recipe 3 as run in this order loaded step 30). Pass `static_potential=f` to `from_checkpoint` if the original run used one.
+After `resume(until=0.03)` the newest checkpoint of `run` is the step-30 one, so `from_checkpoint(run)` loads that one.
 
-## Unverified
+## Numerical considerations
 
-- Accuracy (not just "runs") of `order_of_evolution` 4 and 6 for pure ULDM; no test or benchmark covers them.
-- `use_units=False` for setups other than Sod and the harmonic oscillator; units other than kpc/Msun/Gyr/eV.
-- `use_gravity=False` together with sinks (does the sink potential stay active?).
+### Grid memory
+
+The coordinate grids alone take `dim · N^dim · 8` bytes of GPU memory (float64), allocated in the **constructor**. Fourier grids, wave
+functions, propagators, the `complex64` sponge and temporaries come on top. Example: `dim = 3`, `N = 256` → 0.4 GB for the coordinates
+alone.
+
+### Time-step restriction
+
+For runs with wave functions, initialization checks
+
+$$
+h_{\max}=\frac12\min\left(
+\frac{4\,\Delta x_{\min}^2}{3\pi\tilde{\hbar}},\;
+\frac{2\pi\tilde{\hbar}}{\max|V|}
+\right),
+\qquad \tilde\hbar=\hbar/m_s,
+$$
+
+where V = φ_gravity + V_static, with a floor of `1e-10` when neither is present. *Code:* `check_time_step_restriction`.
+
+- φ_gravity is the potential of the **initial state** (ψ and baryons), solved when the evolution engine is built, so the check runs after
+  the propagator and evolution exist. The analytic sink potential is left out (its softened peak would dominate).
+- With `use_gravity=False`, or when called directly before `initialize_simulation()`, only the static potential enters.
+- `h > h_max` raises `ValueError` (`strict_time_step = True`) or prints a warning (`False`).
+  **[test: `tests/other/test_time_step_gravity.py`, `tests/other/test_time_step_strict.py`]**
+- **Skipped** (one line printed) when there are no wave functions: gas has its own CFL substeps, particle steps are not checked.
+- It is an **initial-state** criterion. It does not see the potential grow during collapse and is not adaptive time stepping. See
+  *Choosing the time step* in `docs/user_guide.md`.
+
+### Sponge profile and energy accounting
+
+Profile (Phys. Rev. D 94, 043513, 2016; `sponge_V0 = 0.6` is the value from that paper):
+
+$$
+V_s(r)=-\frac{iV_0}{2}\left[2+\tanh\!\left(\frac{r-r_s}{\delta}\right)-\tanh\!\left(\frac{r_s}{\delta}\right)\right]\Theta(r-r_p),
+$$
+
+with r_N the largest box half-length, r_p = 7r_N/8, r_s = (r_N + r_p)/2, δ = r_N − r_p, r the distance from the box centre; the code
+uses a strict `r > rp` mask.
+
+The kick multiplies ψ by `exp(dt · Im(V_s) / h_bar_tilde)`. After every kick `Evolution_Class._book_sponge_energy` adds
+`E(ψ / factor) − E(ψ)` to `sim.E_diss_sponge_total` (K by one FFT pair, W from the density change with one Poisson solve; with sinks
+present the full energy is evaluated twice). ψ itself is unchanged: bitwise equal to a run without the bookkeeping (checked).
+
+`energy.csv` reports
+
+```
+E_tot_cons = K_total + W + U_iso + E_diss
+```
+
+where `E_diss` sums energy dissipated by sinks (kinetic, formation, merging, absorbed from ψ) and the sponge. It is a bookkeeping
+diagnostic, not a guarantee of exact conservation.
+
+| Run (kicked soliton leaving through the sponge) | Worst deviation of `E_tot_cons` |
+|---|---|
+| sponge, with bookkeeping | 1.9 × 10⁻⁴ |
+| sponge, without bookkeeping | 1.3 × 10⁻³ |
+| same run without sponge | 0.8 × 10⁻⁴ |
+
+The deviation converges with `h`. Cost: about **1.5×** per step with the sponge on (N = 48, no sinks).
+**[test: `tests/other/test_sponge_energy.py`]**
+
+## Validation status
+
+| Feature | Evidence |
+|---|---|
+| Initial time-step restriction | `tests/other/test_time_step_gravity.py`, `tests/other/test_time_step_strict.py` |
+| Static potential for baryons | `tests/other/test_static_potential_baryons.py` |
+| Checkpoint switches and extra fields | `tests/other/test_checkpoint_switches.py`, `tests/other/test_checkpoint_extras.py` |
+| Output folders, resume and new segment | `tests/other/test_output_root.py`; reference benchmarks in `chats_playground.py` |
+| Sponge energy bookkeeping | `tests/other/test_sponge_energy.py` |
+| Time-centred particle forces | `tests/particle/test_particle_time_centered_force.py` |
+| Sink configuration keys | `tests/other/test_sink_config_validation.py` |
+| Dimensionless gas | `tests/gas/test_gas_sod_shock_tube.py` |
+| Self-interaction off by default | `tests/other/test_self_int_default.py` |
+| Same-spin summation counts, recipes | short runs, 2026-11-23 (no test) |
+
+**Unverified:**
+
+- Accuracy (not just "it runs") of `order_of_evolution` 4 and 6 for pure ULDM.
+- `use_units=False` beyond Sod and the harmonic oscillator; units other than kpc / Msun / Gyr / eV.
+- The sink potential with `use_gravity=False`; the physical formulation of self-interaction.
 - `get_wave_function_at_time` (only the delegation was read).
-- Whether every attribute of `NBodyGas`, `SinkNBody`, `Baryons` that is not in the checkpoint lists falls back to a harmless default after `from_checkpoint`.
-- Correlation $\Delta E/\Delta M \approx 140\,(\mathrm{kpc/Gyr})^2$ for sponge-absorbed mass (author's measurement, not re-run).
+- Whether attributes of `NBodyGas`, `SinkNBody`, `Baryons` outside the checkpoint lists fall back to harmless defaults after
+  `from_checkpoint`.
+- Numerical behaviour of calling `sim.evolve()` twice on the same, non-restarted object.
+- The correlation ΔE/ΔM ≈ 140 (kpc/Gyr)² for sponge-absorbed mass (author's measurement, not re-run).
 - The numbers quoted in `docs/sink_formation.md` (Boss & Bodenheimer sink counts, cost per sink).
-- The claim in `KOIOS.md` that `evolve()` with `save_max_vals=True` ends in `input()`: no `input(` call exists under `resources/` now, so it looks stale.
-- Behaviour of calling `sim.evolve()` a second time on the same (not restarted) object.
+- The claim in `KOIOS.md` that `evolve()` with `save_max_vals=True` ends in `input()`: no `input(` call exists under `resources/` now,
+  so it looks stale.

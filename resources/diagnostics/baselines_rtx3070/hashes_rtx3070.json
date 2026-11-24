@@ -3,7 +3,7 @@
     "gpu": "NVIDIA GeForce RTX 3070 Laptop GPU",
     "generated_from_commit": "b3f3ca5 (unchanged tracked code; reference for the Simulation_Class changes)",
     "sha256": {
-        "chat_regression_baselines/diagnostics/manifest.json": "9A0D19E0A3659A7F5B50116397646E1E580AEAB85640B430B1B6A07D7B4243C0",
+        "chat_regression_baselines/diagnostics/manifest.json": "78A942E6C3174A835ED82E994A6ABAEBBE14D758049A03FB304B37B2BB35D2BD",
         "chat_regression_baselines/diagnostics/wave_baryons_gas_order2.npz": "7B7777D7AEEF05A0C26DD430BF1EB78901C068B7328F85AAA1A65EA1DB1D1CEC",
         "chat_regression_baselines/diagnostics/wave_baryons_gas_sink_order2.npz": "1682FD156A3FCFC82C65C1E0FB6230046CAC4265817D602B833CF8FC3F5962C6",
         "chat_regression_baselines/diagnostics/wave_baryons_order2.npz": "020E1894D2DF2C624ABDB7E56C9979A784407D5A29DB844EB874DE6072DA26CD",

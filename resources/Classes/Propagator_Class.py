@@ -34,7 +34,7 @@ class Propagator_Class:
         k_squared = sum(k ** 2 for k in k_half)
         self._poisson_zero = k_squared == 0
         k_squared[self._poisson_zero] = 1.0
-        self._poisson_denominator = k_squared.astype(cp.complex128)
+        self._poisson_denominator = k_squared
         # -1j k_j of the half spectrum for the force grids; the Nyquist wavenumber of the derivative axis is zero (even N),
         # as the real part of the full complex transform has it
         self._force_k = []
@@ -95,7 +95,7 @@ class Propagator_Class:
         #print(lambda_param)
         psi_squared = psi * psi  # Ψ·Ψ
         #psi_conj_squared = cp.conj(psi) * cp.conj(psi)  # Ψ†·Ψ†
-        my_prefactor = lambda_param*self.simulation.h_bar_tilde**2 / (4*self.simulation.c)
+        my_prefactor = lambda_param*self.h_bar_tilde**2 / (4*self.simulation.c)
 
 
 
@@ -185,7 +185,7 @@ class Propagator_Class:
         else:
             dt = self.h * time_factor
 
-        propagator = cp.exp((-1j * dt * V_total) / self.simulation.h_bar_tilde, dtype=cp.complex128)
+        propagator = cp.exp((-1j * dt * V_total) / self.h_bar_tilde, dtype=cp.complex128)
         return propagator
 
     def solve_poisson(self, density, use_external=True):

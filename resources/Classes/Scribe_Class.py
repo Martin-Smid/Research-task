@@ -13,6 +13,12 @@ import pandas as pd
 from resources.Functions.checkpointing import _json_value, simulation_config
 
 
+ENERGY_HEADER = "time,K_total,W,U_iso,E_total,K_flow,U_quantum,K_baryons,W_self,W_static,W_over_E,E_diss,E_tot_cons\n"
+TRAJECTORY_HEADER = "time,x,y,z\n"
+MAX_LOCATIONS_HEADER = "# time, ix, iy, iz, x, y, z\n"
+ROTATION_CURVE_HEADER = "time,component,R,vphi_mean,vphi_std,weight\n"
+
+
 class Scribe:
     """
     Handles all data writing operations for the simulation.
@@ -39,6 +45,8 @@ class Scribe:
         self.accessible_times = []
         self.energy_log = []
         self.max_location_log = []
+        self._max_location_lines = []   # rows not yet written to max_locations.txt
+        self._max_location_axes = None  # host copies of the grid axes
         self.trajectory_log = []
         self.max_wave_vals_during_evolution = {}
 
@@ -55,10 +63,8 @@ class Scribe:
 
         self.energy_path = os.path.join(self.snapshot_directory, "energy.csv")
 
-        header = "time,K_total,W,U_iso,E_total,K_flow,U_quantum,K_baryons,W_self,W_static,W_over_E,E_diss,E_tot_cons\n"
-
         with open(self.energy_path, "w") as f:
-            f.write(header)
+            f.write(ENERGY_HEADER)
 
         # Initialize storage for each wave function
         self.wave_values = [[] for _ in range(num_wave_functions)]
@@ -66,19 +72,27 @@ class Scribe:
 
         self.trajectory_path = os.path.join(self.snapshot_directory, "particle_trajectory.csv")
         with open(self.trajectory_path, "w") as f:
-            f.write("time,x,y,z\n")
+            f.write(TRAJECTORY_HEADER)
 
         # Initialize max location logger
         self.max_locations_path = os.path.join(self.snapshot_directory, "max_locations.txt")
         with open(self.max_locations_path, "w") as f:
-            f.write("# time, ix, iy, iz, x, y, z\n")
+            f.write(MAX_LOCATIONS_HEADER)
 
         self.rotation_curve_path = os.path.join(self.snapshot_directory, "rotational_velocity.dat")
         with open(self.rotation_curve_path, "w") as f:
-            f.write("time,component,R,vphi_mean,vphi_std,weight\n")
+            f.write(ROTATION_CURVE_HEADER)
 
 
         return save_dir
+
+    def write_missing_headers(self):
+        """Restart into a new output_directory: the text files do not exist yet, give them the header setup_directories writes."""
+        for path, header in ((self.energy_path, ENERGY_HEADER), (self.max_locations_path, MAX_LOCATIONS_HEADER),
+                             (self.rotation_curve_path, ROTATION_CURVE_HEADER), (self.trajectory_path, TRAJECTORY_HEADER)):
+            if not os.path.exists(path):
+                with open(path, "w") as f:
+                    f.write(header)
 
     @staticmethod
     def _callable_name(value):
@@ -225,12 +239,11 @@ class Scribe:
             np.save(initial_path, cp.asnumpy(wf.psi))
             self.wave_values[wf_idx].append(initial_path)
 
-        # TODO: check this - keep the initial total-density snapshot aligned with wf snapshots.
         if total_density is not None:
             total_path = f"{self.snapshot_directory}/total_density_snapshot_at_time_0.npy"
             np.save(total_path, cp.asnumpy(total_density))
 
-    def save_snapshots(self, wave_functions, current_time, total_density=None, baryon_density=None, gas_density=None):
+    def save_snapshots(self, wave_functions, current_time, total_density=None, baryon_density=None):
         """
         Save wave function snapshots, baryon density, and total density at current step.
 
@@ -256,13 +269,6 @@ class Scribe:
                 np.save(baryon_path, cp.asnumpy(baryon_density))
             except Exception as e:
                 print(f"[Scribe] Warning: could not save baryon snapshot at time {current_time:.6f}: {e}")
-
-        if gas_density is not None:
-            try:
-                gas_path = f"{self.snapshot_directory}/gas_snapshot_at_time_{current_time:.6f}.npy"
-                np.save(gas_path, cp.asnumpy(gas_density))
-            except Exception as e:
-                print(f"[Scribe] Warning: could not save gas snapshot at time {current_time:.6f}: {e}")
 
         # Save Total Density 
         if total_density is not None:
@@ -293,7 +299,6 @@ class Scribe:
         """
         saved_wave_files = []
         final_time = total_time
-        # TODO: check this - snapshots are scheduled by completed steps, not zero-based indices.
         if num_steps % save_every != 0:
             for wf_idx, wf in enumerate(wave_functions):
                 final_path = f"{self.snapshot_directory}/wf_{wf_idx}_snapshot_at_time_{final_time:.6f}.npy"
@@ -319,7 +324,6 @@ class Scribe:
                     print(f"[Scribe] Warning: could not save baryon snapshot at time {final_time:.6f}: {e}")
             self.accessible_times.append(final_time)
         else:
-            # TODO: check this - restart metadata still needs the files saved by the regular schedule.
             for wf_idx in range(len(wave_functions)):
                 final_path = f"{self.snapshot_directory}/wf_{wf_idx}_snapshot_at_time_{final_time:.6f}.npy"
                 if os.path.exists(final_path):
@@ -354,16 +358,23 @@ class Scribe:
             ix, iy, iz: Indices of the max-density cell
             time_value: Physical time corresponding to this step
         """
-        # Get physical coordinates at that index
-        gx, gy, gz = self.simulation.grids
-        x = float(gx[ix, iy, iz])
-        y = float(gy[ix, iy, iz])
-        z = float(gz[ix, iy, iz])
+        # Physical coordinates from host copies of the grid axes (indexing "ij": gx varies along axis 0, gy along 1, gz along 2)
+        if self._max_location_axes is None:
+            gx, gy, gz = self.simulation.grids
+            self._max_location_axes = (cp.asnumpy(gx[:, 0, 0]), cp.asnumpy(gy[0, :, 0]), cp.asnumpy(gz[0, 0, :]))
+        x, y, z = (float(self._max_location_axes[0][ix]), float(self._max_location_axes[1][iy]),
+                   float(self._max_location_axes[2][iz]))
 
-        # Cache in memory and append to file
+        # Cache in memory; the file is written by flush_max_locations
         self.max_location_log.append((float(time_value), int(ix), int(iy), int(iz), x, y, z))
-        with open(self.max_locations_path, "a") as f:
-            f.write(f"{time_value:.9e}, {ix:d}, {iy:d}, {iz:d}, {x:.9e}, {y:.9e}, {z:.9e}\n")
+        self._max_location_lines.append(f"{time_value:.9e}, {ix:d}, {iy:d}, {iz:d}, {x:.9e}, {y:.9e}, {z:.9e}\n")
+
+    def flush_max_locations(self):
+        """Append the buffered max-location rows to max_locations.txt (called at save steps and after the loop)."""
+        if self._max_location_lines:
+            with open(self.max_locations_path, "a") as f:
+                f.writelines(self._max_location_lines)
+            self._max_location_lines = []
 
     def log_energy_detailed(self, time, K_total, W, U_iso, K_flow, U_quantum,
                             K_baryons, W_self, W_static, E_diss=0.0):

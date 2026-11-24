@@ -50,6 +50,7 @@ from test_sink_config_validation import main as test_sink_config_validation
 from test_time_step_gravity import main as test_time_step_gravity
 from test_sink_gravity_single_count import main as test_sink_gravity_single_count
 from test_sink_potential_position import main as test_sink_potential_position
+from test_evolution_output_files import main as test_evolution_output_files
 
 
 def main():
@@ -92,6 +93,7 @@ def main():
         ("static_potential stored once per run, E_diss_uldm_total stored", test_checkpoint_extras),
         ("sink_formation keys are validated, missing threshold warns", test_sink_config_validation),
         ("time-step check includes gravity of the initial state", test_time_step_gravity),
+        ("evolve output files: trajectory, max_locations, headers after resume, profile centre", test_evolution_output_files),
     ]
 
     for name, check in checks:

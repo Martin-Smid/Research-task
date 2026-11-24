@@ -65,9 +65,6 @@ class Evolution_Class:
         self._sink_soft_cache = {}  # Gaussian smoothing factors by softening length
         self._sponge_k2 = None  # |k|^2 on the grid, for the sponge energy bookkeeping
 
-        #values for checking conservations within gas
-        self._ref_mass = None
-        self._ref_mom = None
         self._last_checkpoint_step = None
 
     def evolve(self, wave_functions, save_every=1, start_step=0, diagnostics_every=3):
@@ -85,7 +82,6 @@ class Evolution_Class:
         if self.order != 2 and any(isinstance(sys, NBodyGas) for sys in self.simulation.baryonic_matter):
             raise ValueError("Gas supports order_of_evolution=2 only; orders 4 and 6 contain negative substeps.")
         save_every = max(1, save_every)
-        # TODO: check this - energy diagnostics are intentionally independent of snapshots.
         diagnostics_every = max(1, int(diagnostics_every))
         self.simulation._run_schedule = {
             "start_step": int(start_step),
@@ -127,6 +123,7 @@ class Evolution_Class:
             self.scribe.trajectory_path = os.path.join(self.scribe.snapshot_directory, "particle_trajectory.csv")
             self.scribe.max_locations_path = os.path.join(self.scribe.snapshot_directory, "max_locations.txt")
             self.scribe.rotation_curve_path = os.path.join(self.scribe.snapshot_directory, "rotational_velocity.dat")
+            self.scribe.write_missing_headers()
 
             restart_scribe = getattr(self.simulation, "_restart_scribe_state", {})
             self.scribe.accessible_times = list(restart_scribe.get("accessible_times", []))
@@ -158,7 +155,6 @@ class Evolution_Class:
                     if self._is_sink_system(sys):
                         initial_density_to_save = initial_density_to_save + sys.deposit_to_grid()
 
-            # TODO: check this - save density at the same physical t=0 as the initial wave fields.
             self.scribe.save_initial_states(
                 wave_functions,
                 total_density=initial_density_to_save
@@ -169,9 +165,8 @@ class Evolution_Class:
 
             current_time = start_step * self.h
             if self.simulation.dim == 3:
-                ix, iy, iz = self._density_max_location(total_density)
-                self.scribe.record_max_location(int(ix), int(iy), int(iz), float(current_time))
-                self._compute_and_save_radial_profile(total_density, current_time, ix, iy, iz)
+                max_loc = self._density_max_location(total_density)
+                self._compute_and_save_radial_profile(total_density, current_time, *max_loc)
         
             self.compute_total_energy(wave_functions, total_density, current_time)
 
@@ -193,8 +188,8 @@ class Evolution_Class:
                 print("no wave functions detected")
         else:
             total_density = self._compute_total_density(wave_functions)
-
-
+            if self.simulation.dim == 3:
+                max_loc = self._density_max_location(total_density)
 
         # Main evolution loop
         for step in tqdm(range(start_step, self.num_steps), desc="Simulation Progress", unit="step"):
@@ -212,10 +207,9 @@ class Evolution_Class:
                 # Log to scribe
                 self.scribe.log_single_particle(current_time, pos_cpu)
 
-            # Track max location
+            # Track max location (of total_density at the start of this step, found at the end of the previous one)
             if self.simulation.dim == 3:
-                ix, iy, iz = self._density_max_location(total_density)
-                self.scribe.record_max_location(int(ix), int(iy), int(iz), float(current_time))
+                self.scribe.record_max_location(*max_loc, float(current_time))
 
             if (step + 1) % save_every == 0:
                 save_step = True
@@ -236,27 +230,26 @@ class Evolution_Class:
             wave_functions = self._perform_evolution_step(wave_functions, total_density, step, save_step)
 
             total_density = self._compute_total_density(wave_functions)
+            if self.simulation.dim == 3:
+                max_loc = self._density_max_location(total_density)
             current_time = (step + 1) * self.h
             if (step + 1) % diagnostics_every == 0:
                 self.compute_total_energy(wave_functions, total_density, current_time)
 
             # Save snapshots and profiles
-            # TODO: check this - current_time is the state after step + 1, so schedule by step + 1.
             if (step + 1) % save_every == 0:
 
 
                 if self.simulation.dim == 3:
-                    self._compute_and_save_radial_profile(total_density, current_time, ix, iy, iz)
-                                
+                    self._compute_and_save_radial_profile(total_density, current_time, *max_loc)
+
                 baryon_density_to_save = None
-                gas_density_to_save = None
                 total_density_to_save = total_density 
 
                 if hasattr(self.simulation, 'baryonic_matter') and self.simulation.baryonic_matter:
                     shape = (self.simulation.N,) * self.simulation.dim
                     rho_baryons_all = cp.zeros(shape, dtype=cp.float64)
                     rho_sinks_only = cp.zeros(shape, dtype=cp.float64)
-                    rho_gas_only = cp.zeros(shape, dtype=cp.float64)
 
                     for sys in self.simulation.baryonic_matter:
                         dens = sys.deposit_to_grid()
@@ -265,21 +258,13 @@ class Evolution_Class:
                         if self._is_sink_system(sys):
                             rho_sinks_only += dens
 
-                        if self._is_gas_system(sys):
-                            rho_gas_only += dens
-                            U = sys.internal_energy()
-                            Er = sys.E_radiated
-                            print(step, self.h*step, U, Er, U + Er)
-
-
                     baryon_density_to_save = rho_baryons_all
                     total_density_to_save = total_density + rho_sinks_only
                 self.scribe.save_snapshots(
                     wave_functions,
                     current_time=current_time,
                     total_density=total_density_to_save,
-                    baryon_density=baryon_density_to_save,
-                    gas_density=gas_density_to_save
+                    baryon_density=baryon_density_to_save
                 )
                 save_checkpoint(
                     simulation=self.simulation,
@@ -294,6 +279,7 @@ class Evolution_Class:
                 self._last_checkpoint_step = step + 1
                                                 
                 self.scribe.flush_trajectory_buffer()
+                self.scribe.flush_max_locations()
 
                 # Save rotation curves for baryonic components
                 self._compute_and_save_rotation_curves(
@@ -303,28 +289,8 @@ class Evolution_Class:
                     zmax_gas=1.0,
                     zmax_stars=2.0
                 )
-                #checking for conservation params
-                gas_systems = [s for s in self.simulation.baryonic_matter if
-                               s.__class__.__name__.lower().endswith("gas")]
-                if gas_systems:
-                    gas = gas_systems[0]
-                    M = gas.total_mass()
-                    P = gas.total_momentum()
-
-                    if self._ref_mass is None:
-                        self._ref_mass = M
-                        self._ref_mom = P
-
-                    dM = (M - self._ref_mass) / (self._ref_mass + 1e-30)
-                    dPx = (P[0] - self._ref_mom[0]) / (abs(self._ref_mom[0]) + 1e-30)
-                    dPy = (P[1] - self._ref_mom[1]) / (abs(self._ref_mom[1]) + 1e-30)
-                    dPz = (P[2] - self._ref_mom[2]) / (abs(self._ref_mom[2]) + 1e-30)
-
-                    if step % 50 == 0:
-                        print(f"[Gas invariants] t={current_time:.4f}  dM={dM:.12e}  dP=({dPx:.12e},{dPy:.12e},{dPz:.12e})")
 
             # Memory cleanup
-            # TODO: check this - clearing every step defeats CuPy's allocation cache.
             # cp.get_default_memory_pool().free_all_blocks()
 
         # Final state
@@ -336,9 +302,12 @@ class Evolution_Class:
                     final_density_to_save = final_density_to_save + sys.deposit_to_grid()
 
         if self.simulation.dim == 3:
-            ix, iy, iz = self._density_max_location(total_density)
-            self.scribe.record_max_location(int(ix), int(iy), int(iz), float(current_time))
-            self._compute_and_save_radial_profile(total_density, current_time, ix, iy, iz)
+            self.scribe.record_max_location(*max_loc, float(current_time))
+            self._compute_and_save_radial_profile(total_density, current_time, *max_loc)
+        if self.track_particle:
+            self.scribe.log_single_particle(current_time, cp.asnumpy(self.simulation.baryonic_matter[0].positions[0]))
+        self.scribe.flush_trajectory_buffer()
+        self.scribe.flush_max_locations()
         cp.get_default_memory_pool().free_all_blocks()
 
         # Save final state and finalize
@@ -621,7 +590,8 @@ class Evolution_Class:
         
 
         dt_step = self.h * time_factor * edge_factor
-        bh_propagator = cp.exp(-1j * phi_sink * dt_step / self.simulation.h_bar_tilde)
+        has_sinks = any(self._is_sink_system(b) for b in (getattr(self.simulation, "baryonic_matter", None) or []))
+        bh_propagator = cp.exp(-1j * phi_sink * dt_step / self.simulation.h_bar_tilde) if has_sinks else None
 
         for wf in wave_functions:
             dynamic_propagator = self.propagator.compute_total_propagator(
@@ -639,7 +609,7 @@ class Evolution_Class:
             else:
                 full_propagator = dynamic_propagator
 
-            wf.psi *= full_propagator * bh_propagator
+            wf.psi *= full_propagator if bh_propagator is None else full_propagator * bh_propagator
 
         if getattr(self.simulation, "sponge_potential", None) is not None:
             self._book_sponge_energy(wave_functions, dt_step, total_density, gravity_potential)
@@ -712,7 +682,6 @@ class Evolution_Class:
 
     @staticmethod
     def _density_max_location(total_density):
-        # TODO: check this - argmax avoids allocating a full equality mask and argwhere result.
         flat_index = int(cp.argmax(total_density).get())
         return tuple(
             int(index)
@@ -852,25 +821,6 @@ class Evolution_Class:
             num_wave_functions=self.num_wave_functions
         )
 
-
-    def _compose_baryon_potential(self, total_density):
-        """
-        Compose the total potential felt by baryons: gravity + static potential.
-
-        Parameters:
-            total_density: Total density on grid (waves + baryons)
-
-        Returns:
-            Total potential field on the grid
-        """
-        # Gravitational potential from Poisson solver
-        V = self.propagator.compute_gravity_potential(total_density)
-        # Add static external potential if present
-        if self.simulation.static_potential is not None:
-            V_stat = self.simulation.static_potential(self.simulation)
-            V = V + cp.real(V_stat)
-
-        return V
 
     def enable_sink_particle_formation(
             self,
@@ -1099,98 +1049,6 @@ class Evolution_Class:
         """K + W + U_iso of everything on the grid (what E_total logs), for the energy bookkeeping of the ULDM absorption."""
         values = self.diagnostics.compute_energy(wave_functions, self._compute_total_density(wave_functions), 0.0)
         return float(values["K_total"] + values["W"] + values["U_iso"])
-
-    def _accrete_gas_to_sinks(self, gas_system):
-        """
-        Accrete gas from grid to sink particles.
-
-        Returns
-        -------
-        float : Total mass accreted
-        """
-        if self.sink_system is None or self.sink_system.N == 0:
-            return 0.0
-
-        N = self.simulation.N
-        dx = min(self.simulation.dx)
-        r_acc = self.sink_system.capture_radius
-        r_cells = int(np.ceil(r_acc / dx))
-
-        # Precompute sphere offsets
-        offsets = []
-        for i in range(-r_cells, r_cells + 1):
-            for j in range(-r_cells, r_cells + 1):
-                for k in range(-r_cells, r_cells + 1):
-                    if (i * i + j * j + k * k) <= r_cells * r_cells:
-                        offsets.append((i, j, k))
-
-        grids = [cp.asarray(g) for g in self.simulation.grids]
-        cellV = self.simulation.dV
-        total_mass_accreted = 0.0
-
-        # For each sink
-        for sink_idx in range(self.sink_system.N):
-            sink_pos = self.sink_system.positions[sink_idx]
-
-            # Find grid cell containing sink
-            ix = int(cp.argmin(cp.abs(grids[0][:, 0, 0] - sink_pos[0])))
-            iy = int(cp.argmin(cp.abs(grids[1][0, :, 0] - sink_pos[1])))
-            iz = int(cp.argmin(cp.abs(grids[2][0, 0, :] - sink_pos[2])))
-
-            sink_mass_gain = 0.0
-            sink_momentum_gain = cp.zeros(3, dtype=cp.float64)
-
-            # Accrete from neighborhood
-            for oi, oj, ok in offsets:
-                i = (ix + oi) % N
-                j = (iy + oj) % N
-                k = (iz + ok) % N
-
-                rho_cell = gas_system.rho[i, j, k]
-                if rho_cell < gas_system.rho_floor * 2:  # Only accrete above 2x floor
-                    continue
-
-                # Accrete fraction of cell mass
-                accretion_fraction = 0.1 * self.h / self.sink_system.reservoir_tau  # Gentle accretion
-                dm = rho_cell * cellV * accretion_fraction
-
-                vx = gas_system.vx[i, j, k]
-                vy = gas_system.vy[i, j, k]
-                vz = gas_system.vz[i, j, k]
-
-                sink_mass_gain += dm
-                sink_momentum_gain += cp.array([dm * vx, dm * vy, dm * vz])
-
-                # Remove mass from gas (preserve specific energy)
-                gas_system.rho[i, j, k] -= dm / cellV
-                gas_system.rho[i, j, k] = max(gas_system.rho[i, j, k], gas_system.rho_floor)
-
-                # Update energy proportionally
-                if hasattr(gas_system, 'E'):
-                    v2 = vx ** 2 + vy ** 2 + vz ** 2
-                    e_total_old = gas_system.E[i, j, k]
-                    rho_new = gas_system.rho[i, j, k]
-
-                    # Specific internal energy (conserved during accretion)
-                    e_int_specific = (e_total_old - 0.5 * rho_cell * v2) / rho_cell
-                    gas_system.E[i, j, k] = rho_new * e_int_specific + 0.5 * rho_new * v2
-
-            if sink_mass_gain > 0:
-                # Update sink (add to reservoir)
-                self.sink_system.mass_res[sink_idx] += sink_mass_gain
-                self.sink_system.masses[sink_idx] = self.sink_system.mass_bh[sink_idx] + self.sink_system.mass_res[
-                    sink_idx]
-
-                # Momentum conservation
-                M_old = self.sink_system.masses[sink_idx] - sink_mass_gain
-                V_old = self.sink_system.velocities[sink_idx]
-                P_old = M_old * V_old
-                P_new = P_old + sink_momentum_gain
-                self.sink_system.velocities[sink_idx] = P_new / self.sink_system.masses[sink_idx]
-
-                total_mass_accreted += float(sink_mass_gain)
-
-        return total_mass_accreted
 
     def _is_sink_system(self, sys):
         return sys.__class__.__name__.lower().startswith("sink")

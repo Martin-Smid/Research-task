@@ -145,13 +145,11 @@ class Propagator_Class:
         if extra_potential is not None:
             V_grav = V_grav + extra_potential
 
-        if psi is not None:
-            V_self_int = self.compute_self_interaction_potential(density, psi)
-        else:
-            V_self_int = cp.zeros_like(V_grav, dtype=cp.float64)
-
-        V_sponge = self.compute_sponge_potential()
-        V_total = V_grav + V_self_int + V_sponge
+        V_total = V_grav
+        if psi is not None and self.simulation.use_self_int:
+            V_total = V_total + self.compute_self_interaction_potential(density, psi)
+        if self.simulation.sponge_potential is not None:
+            V_total = V_total + self.compute_sponge_potential()
         self.total_potential = V_total
         return V_total
 

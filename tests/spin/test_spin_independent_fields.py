@@ -16,7 +16,7 @@ Checks
        are the zero-momentum ones times the factor, and the mean wave number moves by p / h_bar_tilde; power_spectrum
        is exercised here (a band-limited spectrum keeps the shift free of Nyquist wrap-around, and has no power above the cut),
     6) the default path is unchanged: all components share the profile of the blueprint (rho = |psi_0|^2 sum a_m^2).
-(packet_type="gaussian" is not used: it fails already in the default path, with a TypeError in Wave_function.)"""
+(these tests use a soliton profile file as the packet; packet_type="gaussian" works too.)"""
 
 from pathlib import Path
 import sys
@@ -49,6 +49,7 @@ def blueprint_mass(sim, vector):
 
 
 def make_vector(sim, spin, **kwargs):
+    kwargs.setdefault("momenta", [0, 0, 0])        # Wave_function now rejects momenta whose length is not dim
     return Wave_vector_class(
 
         packet_type="resources/solitons/GroundState(1).dat",

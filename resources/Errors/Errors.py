@@ -108,3 +108,23 @@ class IncorrectWaveBlueprintError(Exception):
     def __str__(self):
         return (f"Wave blueprint error: {self.message}. Provided: {self.provided} "
                 f"(raised in {self.file}, line {self.line})")
+
+
+class SolitonScalingError(Exception):
+    """Raised when a soliton profile cannot be scaled to desired_soliton_mass (invalid desired mass, invalid mass of the
+    profile file, or a non-finite wave function after the scaling)."""
+
+    def __init__(self, message, tag: str):
+        self.message = message
+        self.tag = tag
+
+        # Extract file name and line number from the traceback
+        tb = traceback.extract_stack()[-2]
+        self.file = tb.filename
+        self.line = tb.lineno
+
+        super().__init__(self.message)
+
+    def __str__(self):
+        return (f"`soliton scaling <{self.tag}>` {self.message} "
+                f"(raised in file {self.file}, line {self.line})")

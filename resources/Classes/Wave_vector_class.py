@@ -1,5 +1,7 @@
 import gc
-from itertools import combinations_with_replacement, permutations
+from collections import Counter
+from itertools import combinations_with_replacement
+from math import factorial, prod
 
 import numpy as np
 
@@ -40,7 +42,7 @@ class Wave_vector_class:
             # The seed is stored so that Simulation.wave_vector_seeds records it; the coefficients are equal mass
             # fractions unless given, and the phases are irrelevant for a complex Gaussian field.
             if random_seed is None:
-                random_seed = int(np.random.randint(2**32))
+                random_seed = int(np.random.randint(2**32, dtype=np.uint64))   # the default dtype is int32 on Windows
             self.random_seed = random_seed
             self.polarization_coefficients = (
                 np.full(self.num_components, 1.0 / np.sqrt(self.num_components))
@@ -52,7 +54,6 @@ class Wave_vector_class:
                 if polarization_phases is None
                 else self._prepare_phases(polarization_phases, None)
             )
-            self.polarization_bases = self.generate_spin_basis(spin)
             self.wave_vector = self._create_independent_wave_functions(
                 np.random.default_rng(random_seed), power_spectrum
             )
@@ -70,8 +71,21 @@ class Wave_vector_class:
         self.polarization_phases = self._prepare_phases(
             polarization_phases, rng
         )
-        self.polarization_bases = self.generate_spin_basis(spin)
         self.wave_vector = self._create_polarization_wave_functions()
+
+    _UNSET = object()
+    _polarization_bases = _UNSET
+
+    @property
+    def polarization_bases(self):
+        """Spin tensors ordered by m; built on the first read (the evolution does not use them), None after cleanup."""
+        if self._polarization_bases is self._UNSET:
+            self._polarization_bases = self.generate_spin_basis(self.spin)
+        return self._polarization_bases
+
+    @polarization_bases.setter
+    def polarization_bases(self, value):
+        self._polarization_bases = value
 
     @staticmethod
     def _validate_spin(spin):
@@ -102,7 +116,7 @@ class Wave_vector_class:
         values = (
             rng.uniform(0.0, 2.0 * np.pi, size)
             if phases is None
-            else np.asarray(phases, dtype=float)
+            else np.array(phases, dtype=float)
         )
         if values.shape != (size,):
             raise ValueError(
@@ -209,6 +223,8 @@ class Wave_vector_class:
         shape = blueprint.psi.shape
         dV = np.prod(blueprint.dx)
         mass = np.sum(np.abs(blueprint.psi) ** 2) * dV
+        if not np.isfinite(mass):
+            raise ValueError("The mass of the blueprint wave function must be finite")
         amplitude = None
         if power_spectrum is not None:
             k = np.sqrt(sum(
@@ -218,7 +234,20 @@ class Wave_vector_class:
                     indexing="ij",
                 )
             ))
-            amplitude = np.sqrt(power_spectrum(k))
+            spectrum = np.asarray(power_spectrum(k))
+            if np.iscomplexobj(spectrum):
+                raise ValueError("power_spectrum must return real values")
+            try:
+                spectrum = np.broadcast_to(spectrum, shape)
+            except ValueError:
+                raise ValueError(f"power_spectrum(k) has shape {spectrum.shape}, which cannot be broadcast to {shape}") from None
+            if not np.all(np.isfinite(spectrum)):
+                raise ValueError("power_spectrum must be finite")
+            if np.any(spectrum < 0):
+                raise ValueError("power_spectrum must not be negative")
+            if not np.any(spectrum > 0):
+                raise ValueError("power_spectrum must be positive for at least one wave number")
+            amplitude = np.sqrt(spectrum)
         momentum_factor = blueprint.packet_creator.momentum_propagator
 
         result = []
@@ -228,7 +257,10 @@ class Wave_vector_class:
             field = rng.normal(size=shape) + 1j * rng.normal(size=shape)
             if amplitude is not None:
                 field = np.fft.ifftn(np.fft.fftn(field) * amplitude)
-            field *= np.sqrt(mass / (np.sum(np.abs(field) ** 2) * dV))
+            field_mass = np.sum(np.abs(field) ** 2) * dV
+            if not (np.isfinite(field_mass) and field_mass > 0):
+                raise ValueError("The random field has a non-finite or zero mass (check power_spectrum)")
+            field *= np.sqrt(mass / field_mass)
             result.append(
                 blueprint.softcopy_psi(
                     coefficient * np.exp(-1j * phase) * field * momentum_factor,
@@ -254,6 +286,7 @@ class Wave_vector_class:
 
 def get_index_multiplicities(index_combinations):
     return {
-        index: len(set(permutations(index)))
+        # number of distinct orderings of the index: the multinomial coefficient
+        index: factorial(len(index)) // prod(factorial(count) for count in Counter(index).values())
         for index in index_combinations
     }

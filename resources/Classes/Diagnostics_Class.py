@@ -196,6 +196,7 @@ class Diagnostics:
 
         # Compute mean density per bin in one pass: bin i holds bins[i] < r <= bins[i + 1]
         index = np.searchsorted(bins, r_cpu) - 1
+        index[r_cpu == 0.0] = 0   # the centre cell itself (r = 0) belongs to the first bin
         inside = (index >= 0) & (index < Nbins)
         counts = np.bincount(index[inside], minlength=Nbins)
         sums = np.bincount(index[inside], weights=rho_cpu[inside], minlength=Nbins)

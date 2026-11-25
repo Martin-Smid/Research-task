@@ -41,6 +41,7 @@ class Evolution_Class:
         # static_potential is time independent: evaluated once. psi gets it through static_propagators (kick), baryons through
         # _baryon_environment (added to the environment potential their forces are made from).
         self.static_potential_field = None
+        self._static_potential_source = simulation.static_potential   # Diagnostics uses the field only while this is still the function
         if simulation.static_potential is not None:
             self.static_potential_field = cp.real(cp.asarray(simulation.static_potential(simulation)))
 
@@ -315,8 +316,7 @@ class Evolution_Class:
             wave_functions,
             self.num_steps,
             save_every,
-            self.h,
-            self.total_time,
+            total_time=self.total_time,
             total_density=final_density_to_save
         )
         if self._last_checkpoint_step != self.num_steps:
@@ -693,7 +693,7 @@ class Evolution_Class:
 
     def compute_total_energy(self, wave_functions, total_density, current_time):
         """Calculate diagnostics and keep the existing logging/return interface."""
-        values = self.diagnostics.compute_energy(wave_functions, total_density, current_time)
+        values = self.diagnostics.compute_energy(wave_functions, total_density)
         self.K_flow, self.U_quantum, self.K_baryons = (
             values["K_flow"], values["U_quantum"], values["K_baryons"]
         )
@@ -708,8 +708,8 @@ class Evolution_Class:
         return tuple(values[key] for key in
                      ("K_total", "W", "K_flow", "U_quantum", "K_baryons", "W_self", "W_static"))
 
-    def _compute_potential_energy(self, wave_functions, total_density, current_time):
-        values = self.diagnostics._compute_potential_energy(wave_functions, total_density, current_time)
+    def _compute_potential_energy(self, wave_functions, total_density, current_time=None):   # current_time unused
+        values = self.diagnostics._compute_potential_energy(wave_functions, total_density)
         self.W_self, self.W_static = values[:2]
         return values
 
@@ -802,6 +802,9 @@ class Evolution_Class:
 
         self.scribe.save_run_config(status="completed", current_step=self.num_steps)
 
+        failed = self.scribe.write_errors + self.diagnostics.rotation_errors
+        if failed:
+            print(f"WARNING: {failed} write/diagnostic error(s) were skipped during this run (energy.csv, snapshots or rotation curves may be incomplete); see the [Scribe]/[Diagnostics] messages above")
         print("Evolution completed successfully")
         print(f"Saved times are {self.scribe.accessible_times}")
         cp.get_default_memory_pool().free_all_blocks()
@@ -1050,7 +1053,7 @@ class Evolution_Class:
 
     def _grid_energy(self, wave_functions):
         """K + W + U_iso of everything on the grid (what E_total logs), for the energy bookkeeping of the ULDM absorption."""
-        values = self.diagnostics.compute_energy(wave_functions, self._compute_total_density(wave_functions), 0.0)
+        values = self.diagnostics.compute_energy(wave_functions, self._compute_total_density(wave_functions))
         return float(values["K_total"] + values["W"] + values["U_iso"])
 
     def _is_sink_system(self, sys):

@@ -4,6 +4,9 @@ import cupy as cp
 import numpy as np
 from resources.Classes.Rotation_Curve_Class import RotationCurves
 
+# Lower edge of the first non-zero radial bin [simulation length units]; fixed, not scaled with the grid spacing.
+RADIAL_PROFILE_R_MIN = 0.003
+
 class Diagnostics:
     def __init__(self, simulation, propagator, sink_potential):
         """Keep live state references and a provider for the current sink potential."""
@@ -15,15 +18,14 @@ class Diagnostics:
         # the grid integral, which depends on the sub-cell position of the sinks (CIC deposit). Always used with smooth_force.
         self.analytic_sink_energy = False
         self.rotation_curves = RotationCurves(simulation)
+        self.rotation_errors = 0   # rotation curves that failed and were skipped (the run continues)
 
-    def compute_energy(self, wave_functions, total_density, current_time):
+    def compute_energy(self, wave_functions, total_density, current_time=None):   # current_time is unused, kept for old callers
         """Return energy components; Evolution passes them to Scribe."""
         K_flow, U_quantum, K_baryons = self._compute_kinetic_energy(wave_functions)
         K_total = K_flow + U_quantum + K_baryons
 
-        W_self, W_static, W_total = self._compute_potential_energy(
-            wave_functions, total_density, current_time
-        )
+        W_self, W_static, W_total = self._compute_potential_energy(wave_functions, total_density)
 
         U_iso_total = 0.0
         E_diss_total = float(getattr(self.simulation, 'E_diss_sponge_total', 0.0))
@@ -38,7 +40,7 @@ class Diagnostics:
                     E_diss_total += float(getattr(sys, 'E_diss_uldm_total', 0.0))
 
             for sys in self.simulation.baryonic_matter:
-                if sys.__class__.__name__.lower().endswith("gas"):
+                if self._is_gas_system(sys):
                     if hasattr(sys, "internal_energy"):
                         U_iso_total += float(sys.internal_energy())
 
@@ -48,7 +50,7 @@ class Diagnostics:
             "W_self": W_self, "W_static": W_static, "E_diss": E_diss_total,
         }
 
-    def _compute_potential_energy(self, wave_functions, total_density, current_time):
+    def _compute_potential_energy(self, wave_functions, total_density, current_time=None):   # wave_functions, current_time unused (old callers)
         """
         Compute potential energy with the existing normalization and cross-terms.
         rho_w denotes all supplied non-sink density; rho_s is deposited sink density.
@@ -62,33 +64,41 @@ class Diagnostics:
 
         rho_w = total_density  # Waves and non-sink baryons, as supplied by Evolution.
         phi_w = self.propagator.compute_gravity_potential(rho_w, use_external=False)  # W of the supplied density, not of an external one
-        phi_s = self.sink_potential()  # analytic sinks (all sinks)
-
-        # sinks deposited on grid (for energy integrals)
-        rho_s = cp.zeros_like(rho_w)
-        if getattr(self.simulation, "baryonic_matter", None):
-            for sys in self.simulation.baryonic_matter:
-                if self._is_sink_system(sys):
-                    # a Gaussian-extended sink (smooth_force) acts with its smoothed density, so the sink-sink energy
-                    # uses s^2 = 2 eps^2 and the sink-psi term the filtered potential, as the forces do
-                    if getattr(sys, "smooth_force", False):
-                        rho_s += sys.deposit_to_grid_smoothed()
-                    else:
-                        rho_s += sys.deposit_to_grid()
-
-        # self terms
-        W_w_self = 0.5 * cp.sum(rho_w * phi_w) * dV
-        W_s_self = 0.5 * cp.sum(rho_s * phi_s) * dV
         sink_systems = [s for s in (getattr(self.simulation, "baryonic_matter", None) or []) if self._is_sink_system(s)]
-        if sink_systems and (self.analytic_sink_energy or any(getattr(s, "smooth_force", False) for s in sink_systems)):
-            W_s_self = sum(s.potential_energy_analytic() for s in sink_systems)
+        W_w_self = 0.5 * cp.sum(rho_w * phi_w) * dV
+        if sink_systems:
+            phi_s = self.sink_potential()  # analytic sinks (all sinks)
 
-        W_cross = 0.5 * (cp.sum(rho_w * phi_s) + cp.sum(rho_s * phi_w)) * dV
+            # sinks deposited on grid (for energy integrals)
+            rho_s = cp.zeros_like(rho_w)
+            for sys in sink_systems:
+                # a Gaussian-extended sink (smooth_force) acts with its smoothed density, so the sink-sink energy
+                # uses s^2 = 2 eps^2 and the sink-psi term the filtered potential, as the forces do
+                if getattr(sys, "smooth_force", False):
+                    rho_s += sys.deposit_to_grid_smoothed()
+                else:
+                    rho_s += sys.deposit_to_grid()
+
+            if self.analytic_sink_energy or any(getattr(s, "smooth_force", False) for s in sink_systems):
+                W_s_self = sum(s.potential_energy_analytic() for s in sink_systems)
+            else:
+                W_s_self = 0.5 * cp.sum(rho_s * phi_s) * dV
+            W_cross = 0.5 * (cp.sum(rho_w * phi_s) + cp.sum(rho_s * phi_w)) * dV
+            rho_all = rho_w + rho_s
+        else:  # no sinks: W_s_self and W_cross are exactly 0
+            W_s_self = W_cross = 0.0
+            rho_all = rho_w
 
         W_static = 0.0
         if self.simulation.static_potential is not None:
-            phi_static = self.simulation.static_potential(self.simulation)
-            W_static = cp.sum((rho_w + rho_s) * cp.real(phi_static)) * dV
+            # time independent: Evolution evaluates it once (the real part of the same call)
+            evolution = getattr(self.simulation, "evolution", None)
+            phi_static = None
+            if getattr(evolution, "_static_potential_source", None) is self.simulation.static_potential:   # not replaced since Evolution made the field
+                phi_static = getattr(evolution, "static_potential_field", None)
+            if phi_static is None:
+                phi_static = cp.real(self.simulation.static_potential(self.simulation))
+            W_static = cp.sum(rho_all * phi_static) * dV
 
         W_total = cp.real(W_w_self + W_s_self + W_cross + W_static)
 
@@ -153,7 +163,7 @@ class Diagnostics:
         return K_flow_total, U_quantum_total, K_baryons
 
     def compute_radial_profile(self, total_density, ix, iy, iz, Nbins=250):
-        """Compute and save the spherically averaged radial density profile."""
+        """Return (bin_centers, rho_avg): the spherically averaged radial density profile around cell (ix, iy, iz). Does not save."""
         BoxSize = [b[1] - b[0] for b in self.simulation.boundaries]
         rho = total_density
 
@@ -182,7 +192,7 @@ class Diagnostics:
 
         # Create radial bins
         max_radius = 0.95 * 0.5 * min(BoxSize)
-        bins = np.concatenate(([0.0], np.geomspace(0.003, max_radius, Nbins)))
+        bins = np.concatenate(([0.0], np.geomspace(RADIAL_PROFILE_R_MIN, max_radius, Nbins)))
 
         # Compute mean density per bin in one pass: bin i holds bins[i] < r <= bins[i + 1]
         index = np.searchsorted(bins, r_cpu) - 1
@@ -219,6 +229,7 @@ class Diagnostics:
                 yield dict(component_name=name, R_centers=R, vphi_mean=vphi,
                            vphi_std=sigma, weights=weights, frame=frame)
             except Exception as error:
+                self.rotation_errors += 1
                 print(f"[Diagnostics] Warning: rotation curve for {name}: {error}")
 
     @staticmethod

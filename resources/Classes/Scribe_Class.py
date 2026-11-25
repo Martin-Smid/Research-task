@@ -10,7 +10,7 @@ import numpy as np
 import cupy as cp
 import pandas as pd
 
-from resources.Functions.checkpointing import _json_value, simulation_config
+from resources.Functions.checkpointing import _json_value, _replace_with_retry, simulation_config
 
 
 ENERGY_HEADER = "time,K_total,W,U_iso,E_total,K_flow,U_quantum,K_baryons,W_self,W_static,W_over_E,E_diss,E_tot_cons\n"
@@ -36,15 +36,16 @@ class Scribe:
         self.snapshot_directory = None
         self.output_root = getattr(simulation, "output_root", "resources/data")   # parent of the simulation_<timestamp> folder (Simulation_Class(output_root=...)); may still be overridden after initialize_simulation
         self.max_vals_filename = None
+        self.energy_path = None
         self.max_locations_path = None
         self.trajectory_path = None
-        self.total_density = None
+        self.rotation_curve_path = None
+        self.write_errors = 0           # failed writes that did not stop the run (energy.csv, rotation curves, snapshot densities)
 
         # Data storage
         self.wave_values = []
         self.accessible_times = []
         self.energy_log = []
-        self.max_location_log = []
         self._max_location_lines = []   # rows not yet written to max_locations.txt
         self._max_location_axes = None  # host copies of the grid axes
         self.trajectory_log = []
@@ -149,6 +150,13 @@ class Scribe:
         try:
             data = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
         except (OSError, json.JSONDecodeError):
+            # keep the unreadable file instead of silently dropping its lifecycle history
+            corrupt = path.with_name(f"{path.name}.corrupt-{uuid.uuid4().hex}")
+            print(f"[Scribe] Warning: {path.name} is unreadable, kept as {corrupt.name}; starting a new lifecycle")
+            try:
+                os.replace(path, corrupt)
+            except OSError:
+                pass
             data = {}
 
         now = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -222,7 +230,7 @@ class Scribe:
                 json.dumps(_json_value(data), indent=2),
                 encoding="utf-8",
             )
-            os.replace(temporary_path, path)
+            _replace_with_retry(temporary_path, path)
         finally:
             if temporary_path.exists():
                 temporary_path.unlink()
@@ -268,6 +276,7 @@ class Scribe:
                 baryon_path = f"{self.snapshot_directory}/baryons_snapshot_at_time_{current_time:.6f}.npy"
                 np.save(baryon_path, cp.asnumpy(baryon_density))
             except Exception as e:
+                self.write_errors += 1
                 print(f"[Scribe] Warning: could not save baryon snapshot at time {current_time:.6f}: {e}")
 
         # Save Total Density 
@@ -276,6 +285,7 @@ class Scribe:
                 total_path = f"{self.snapshot_directory}/total_density_snapshot_at_time_{current_time:.6f}.npy"
                 np.save(total_path, cp.asnumpy(total_density))
             except Exception as e:
+                self.write_errors += 1
                 print(f"[Scribe] Warning: could not save total density snapshot at time {current_time:.6f}: {e}")
 
         self.accessible_times.append(current_time)
@@ -285,7 +295,7 @@ class Scribe:
         """Path of the most recent wave-function snapshot of every component (the checkpoint refers to them, see save_checkpoint)."""
         return [paths[-1] if paths else None for paths in self.wave_values]
 
-    def save_final_state(self, wave_functions, num_steps, save_every, h, total_time,
+    def save_final_state(self, wave_functions, num_steps, save_every, h=None, total_time=None,
                          total_density=None):
         """
         Save final state if it wasn't already saved.
@@ -294,9 +304,11 @@ class Scribe:
             wave_functions: List of wave function objects
             num_steps: Total number of steps
             save_every: Save frequency
-            h: Time step size
-            total_time: Total simulation time
+            h: unused, kept for old callers
+            total_time: Total simulation time (required)
         """
+        if total_time is None:
+            raise ValueError("save_final_state needs total_time")
         saved_wave_files = []
         final_time = total_time
         if num_steps % save_every != 0:
@@ -321,6 +333,7 @@ class Scribe:
                     baryon_path = f"{self.snapshot_directory}/baryons_snapshot_at_time_{final_time:.6f}.npy"
                     np.save(baryon_path, cp.asnumpy(rho_baryons))
                 except Exception as e:
+                    self.write_errors += 1
                     print(f"[Scribe] Warning: could not save baryon snapshot at time {final_time:.6f}: {e}")
             self.accessible_times.append(final_time)
         else:
@@ -365,8 +378,7 @@ class Scribe:
         x, y, z = (float(self._max_location_axes[0][ix]), float(self._max_location_axes[1][iy]),
                    float(self._max_location_axes[2][iz]))
 
-        # Cache in memory; the file is written by flush_max_locations
-        self.max_location_log.append((float(time_value), int(ix), int(iy), int(iz), x, y, z))
+        # Buffer in memory; the file is written by flush_max_locations
         self._max_location_lines.append(f"{time_value:.9e}, {ix:d}, {iy:d}, {iz:d}, {x:.9e}, {y:.9e}, {z:.9e}\n")
 
     def flush_max_locations(self):
@@ -436,6 +448,7 @@ class Scribe:
             with open(self.energy_path, "a") as f:
                 f.write(line)
         except Exception as e:
+            self.write_errors += 1
             print(f"Error writing energy log: {e}")
 
     def save_energy_log(self):
@@ -625,4 +638,5 @@ class Scribe:
                             f"{float(w):.15e}\n"
                         )
         except Exception as e:
+            self.write_errors += 1
             print(f"[Scribe] Error writing rotation curve for {component_name} at t={time}: {e}")

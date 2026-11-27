@@ -218,11 +218,14 @@ import glob
 import numpy as np
 import matplotlib.pyplot as plt
 
-snapshot_dir = r"C:\projekty\Research-task\resources\data\simulation_20261102_112109_651636"
-times_to_plot = [0,3,5,7.5,10,15,20,25]  # times to plot
+snapshot_dir = r"C:\projekty\Research-task\resources\data\WP10\simulation_n2_eps0_seed3_N96"
+times_to_plot = [0,1.5,3,4.5,6]  # times to plot
 
-L_full = 25   # full physical half-size of the simulation box
-L = 20         # half-size of the region to actually plot
+# box size is read from run_config.json (no need to type it); L = half-size of the plotted region, None = whole box
+import json
+with open(os.path.join(snapshot_dir, "run_config.json")) as f:
+    L_full = json.load(f)["simulation"]["boundaries"][0][1]   # half-size of the simulation box
+L = None
 
 files = sorted(glob.glob(os.path.join(snapshot_dir, "total_density_snapshot_at_time_*.npy")))
 available_times = [float(f.split("at_time_")[-1].replace(".npy", "")) for f in files]
@@ -236,17 +239,21 @@ for t in times_to_plot:
     rho = np.load(files[idx])
 
     # Automatic slicing: find indices of global max density
-    mx, my, mz = np.unravel_index(np.argmax(rho), rho.shape)
-    data_slice = rho[:, :, mz]   # XY plane at z = mz
-
-    # Full physical coordinates of the simulation box
     N = rho.shape[0]
-    x_full = np.linspace(-L_full, L_full, N)
-    y_full = np.linspace(-L_full, L_full, N)
+    mx, my, mz = np.unravel_index(np.argmax(rho), rho.shape)
+    # roll the (periodic) box so that the density peak is in the centre; coordinates are then relative to the peak
+    rho = np.roll(rho, (N // 2 - mx, N // 2 - my, N // 2 - mz), axis=(0, 1, 2))
+    mz = N // 2
+    data_slice = rho[:, :, mz]   # XY plane through the peak
 
-    # Select only data within [-L, L] in both x and y
-    ix = np.where((x_full >= -L) & (x_full <= L))[0]
-    iy = np.where((y_full >= -L) & (y_full <= L))[0]
+    # physical coordinates: cell centres of a box [-L_full, L_full), the peak at 0
+    x_full = (np.arange(N) - N // 2) * (2 * L_full / N)
+    y_full = x_full.copy()
+
+    # Select only data within [-L, L] in both x and y (L = None: everything)
+    Lp = L_full if L is None else L
+    ix = np.where((x_full >= -Lp) & (x_full <= Lp))[0]
+    iy = np.where((y_full >= -Lp) & (y_full <= Lp))[0]
 
     data_zoom = data_slice[np.ix_(ix, iy)]
     x = x_full[ix]
@@ -268,9 +275,9 @@ for t in times_to_plot:
         cmap="magma",
     )
     plt.colorbar(label=r"$\log_{10}\rho$")
-    plt.title(f"t={actual_time:.3f}, z={mz}")
-    plt.xlabel("x")
-    plt.ylabel("y")
+    plt.title(f"t={actual_time:.3f}, slice through the peak")
+    plt.xlabel("x - x_peak [kpc]")
+    plt.ylabel("y - y_peak [kpc]")
     plt.tight_layout()
     output = os.path.join(snapshot_dir, f"total_density_t{actual_time:.3f}.png")  # no display on a cluster
     plt.savefig(output, dpi=150)

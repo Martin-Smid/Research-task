@@ -52,3 +52,12 @@ docs/t5/
 
 # archived scripts and notebooks
 legacy/
+
+# paper runs: scripts and notes for the sink-friction paper (private work area)
+paper_runs/
+
+# Phoebe cluster notes (private)
+phoebe.md
+
+# MetaCentrum notes for agents (private)
+metacentrum.md

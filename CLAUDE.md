@@ -11,6 +11,7 @@ Rules for working in this repository. State, history and results live elsewhere 
 ## Working with the user
 - The user writes Czech. Reply in Czech, short and concrete; the user gets tired of long reports. Yes/no question: start with yes or no.
 - Read `CONTINUATION.md` first (Czech work log, "START HERE"). Do not claim more than the data show; report failures and gaps plainly.
+- Do not be afraid to use subagents (Agent tool), also several in parallel, for independent work: analyses, plots, reading and checking code or papers, cost estimates, preparing and submitting approved jobs. Give each a complete brief (goal, exclusions, files to read, success criterion, report format, "estimate and OK before sbatch"), never two agents on the same files, and verify their numbers yourself before they enter a text.
 - Do not publish, delete or overwrite results (`.npz`, plots) unasked. Before deleting, list the exact names and wait for OK; only delete what your own scripts created.
 
 ## Git workflow
@@ -59,7 +60,8 @@ Rules for working in this repository. State, history and results live elsewhere 
   delete the generated `simulation_*` folders when done (listing the names first).
 
 ## GPU, Koios and data etiquette
-- Details of the cluster (venv, sbatch, P100 reference set): `KOIOS.md`. GPUs gpu3/gpu4 (P100) are shared with other users (often only one is free; jobs of `pombo`); do not use CPU nodes.
+- Details of the cluster (venv, sbatch, P100 reference set): `KOIOS.md`. GPUs gpu3/gpu4 (P100) are shared with other users (often only one is free; jobs of `pombo`, from 2026-11-23 all four slots taken); do not use CPU nodes.
+- Phoebe (A100, `ssh smidmar9@phoebe.fzu.cz`, partition `rocky10`): notes in `paper_runs/PHOEBE.md` (private). One A100 per agent, at most 8 CPUs per job, check `scontrol show node gpu1 gpu2` before submitting.
 - Local RTX 3070 notebook: use only after agreement, one job at a time. Any job estimated over ~15 minutes: write the estimate and wait for OK
   (count on 1.5–2× on a shared GPU).
 - From Claude Code use `/c/Windows/System32/OpenSSH/ssh.exe -o BatchMode=yes koios '...'` and `scp.exe` (not `ssh` from Git Bash). Write scripts into a file and scp them.
@@ -74,10 +76,10 @@ Rules for working in this repository. State, history and results live elsewhere 
   keeps it above the floor, `gas.E_guard_injected`). Gas thermodynamics is not the priority.
 
 ## Where things are
-- `CONTINUATION.md`: work log and current state (START HERE, TL;DR, article BC, release checklist). **Archive of the former CLAUDE.md** (known issues 1–16 with all
+- `CONTINUATION.md`: work log and current state of the code, tests and release (START HERE, TL;DR, release checklist; public). **Archive of the former CLAUDE.md** (known issues 1–16 with all
   numbers, session logs, lessons, handoff 2026-10-27) is at its end. Read the known issues there before touching sinks, gas, precision or the time step.
 - `plans.md` (Koios only): research plan and numbers, sections 11.x = conclusions. `KOIOS.md`: cluster. `tests/README.md`, `tests/spin/README.md`: tests and measurement scripts.
-- `docs/paperBC_draft.tex` (private): the working draft of article BC with a "Reader's guide" (files, data, jobs).
+- `paper_runs/STATE.md` (private, git-ignored): START HERE for the research on article BC (work packages, what runs, next steps, key numbers); then `paper_runs/RESULTS.md`, `PHOEBE.md`, `README.md`, `PRUVODCE_pro_zacatecnika.md`. Do not put results from there into public files.
 
 ## Traps
 - "Half-integer spin" in the scripts (`s = 1.5, 2.5`) means an N-component field (N = 2s+1 independent equal-mass components built from different integer spins), not spin 3/2.

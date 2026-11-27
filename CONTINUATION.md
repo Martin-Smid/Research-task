@@ -1,19 +1,26 @@
 # Pokračování práce — working_with_chat
 
-## START HERE (2026-11-02): mapa dokumentů, stav, co dál
+## START HERE (2026-11-23): mapa dokumentů, stav, co dál
 Jak se v tom vyznat (nové Claude sezení čte v tomto pořadí):
-1. `CLAUDE.md`: pravidla práce (krátké). Seznam "Known issues" (body 1-16), session logy a handoff 2026-10-27 jsou na KONCI tohoto souboru ("Archiv"). 2. Tento soubor: pracovní deník (česky); starší sekce níže jsou HISTORIE, platí pořadí podle dat.
-3. `plans.md` (git-ignored schválně, repozitář je veřejný; existuje jen na Koios, zálohovat; anglicky): výzkumný plán a všechna čísla; **sekce 11 = závěry, kam co vede, otevřené úkoly, rozhodnutí, index souborů**; sekce 7-10 = chronologický záznam.
-4. `tests/README.md` (testy a měřicí skripty), `tests/spin/README.md` (spin), `docs/` (`crosscode_comparison/` = jaxion a PyUltraLight, `t5/`, `paper1_outline.tex` = osnova článku k vložení do Overleafu, `clanek_BC_obsah.md` = přehled článku BC).
+1. `CLAUDE.md`: pravidla práce (krátké). Seznam "Known issues" (body 1-16), session logy a handoff 2026-10-27 jsou na KONCI tohoto souboru ("Archiv").
+2. Tento soubor: pracovní deník (česky): stav kódu, testů a vydání.
+3. Výzkum (článek BC) je v soukromé, git-ignored dokumentaci (repozitář je veřejný): `paper_runs/STATE.md` (aktuální stav balíčků WP, co běží, další kroky; **čti to pro výzkum**), `paper_runs/RESULTS.md` (čísla), `paper_runs/PHOEBE.md` (cluster Phoebe), `paper_runs/README.md` (skripty), `paper_runs/PRUVODCE_pro_zacatecnika.md`; `plans.md` (jen na Koios, anglicky, starší plán a čísla, zálohovat).
+4. `tests/README.md` (testy a měřicí skripty), `tests/spin/README.md` (spin a víceslozkové generátory), `KOIOS.md` (Koios), `docs/` (`crosscode_comparison/` = jaxion a PyUltraLight, `t5/`, `paper1_outline.tex` = osnova článku k vložení do Overleafu, `clanek_BC_obsah.md` = přehled článku BC).
 
-Stav k 2026-11-02 (větev `working_with_chat`, Koios, poslední push uživatele byl `203b21d`):
-- Hotové a ověřené: sink-sink gravitace, slučování, dynamické tření vůči přesné lineární teorii (T1-T3), `smooth_force`, soliton s BH (1D/3D), `correct_params.py`, `strict_time_step`, T5 (reprodukce t_stop z arXiv:2403.09038: 45,9 vs 46,9 Myr, jeden běh), srovnání se dvěma dalšími kódy (jaxion: shoda 0,2-2,6 %, PyUltraLight: shoda jen pro M_Q >= 1), spin testy (5 testů + měření skalár vs spin 1, 2).
-- Všechny testy na P100 prošly 2026-11-02 (job 3650913: `run_all`, 5 spin testů, `compare` a `diagnostics-check` bitově shodné). Spouští je `sbatch slurm/koios_tests_all.sbatch` (~10 min).
-- Není hotové / nepotvrzeno: dlouhý stacionární běh BH v solitonu (15-30 Myr; pravidlo r_B >= 4-6 buněk není potvrzené), příčina driftu E (0,6-0,8 %) a hybnosti v T5, T6 (citlivost na eps/dx, N, okraje), nezávislé T5 v jiném kódu, limita eps -> 0 pro M_Q <= 1 nemá přesnou referenci, literární kontrola novosti.
-- Rozhodnutí na uživateli: (rozhodnuto 2026-11-09: výchozí `smooth_force=True`, `strict_time_step=True`, `self_int=False`), spin testy do `run_all`, (rozhodnuto 2026-11-02: `plans.md` zůstává mimo git, repo je veřejné; CONTINUATION.md, CLAUDE.md a docs/ veřejné jsou).
+Stav kódu (větev `working_with_chat`; všechny testy naposledy prošly 2026-11-02 na P100):
+- Hotové a ověřené: sink-sink gravitace, slučování, dynamické tření vůči přesné lineární teorii (T1-T3), `smooth_force`, soliton s BH (1D/3D), `correct_params.py`, `strict_time_step`, T5 (reprodukce t_stop z arXiv:2403.09038: 45,9 vs 46,9 Myr, jeden běh), srovnání se dvěma dalšími kódy (jaxion: shoda 0,2-2,6 %, PyUltraLight: shoda jen pro M_Q >= 1), spin a víceslozkové testy a generátory (`tests/spin/`).
+- Testy: balík prošel na P100 2026-11-02 (job 3650913: `run_all`, spin testy, `compare` a `diagnostics-check` bitově shodné); spouští se `sbatch slurm/koios_tests_all.sbatch` (~10 min). Od té doby přibyly `tests/spin/test_spin_correlated_fields.py` a `test_spin_textured_fields.py` (mimo `run_all`) a `tests/run_all.py` se znovu nepouštělo. Test energie vs. krok (soukromý, `paper_runs/tests/test_energy_vs_step.py`) selhává: pozorovaný řád ~1, práh 1,5, příčina nerozhodnuta (hypotéza: půlkrokový posun K a W v diagnostice).
+- Není hotové / nepotvrzeno: dlouhý stacionární běh BH v solitonu (15-30 Myr; pravidlo r_B >= 4-6 buněk není potvrzené), příčina driftu E (0,6-0,8 %) a hybnosti v T5, T6 (citlivost na eps/dx, N, okraje), nezávislé T5 v jiném kódu, limita eps -> 0 pro M_Q <= 1 nemá přesnou referenci (odchylka od lineární teorie se nezmenšila ani při držení rychlosti sinku), systematická literární rešerše novosti (ADS/INSPIRE).
+- Rozhodnutí na uživateli: (rozhodnuto 2026-11-09: výchozí `smooth_force=True`, `strict_time_step=True`, `self_int=False`), spin testy do `run_all`, (rozhodnuto 2026-11-02: `plans.md` zůstává mimo git, repo je veřejné; CONTINUATION.md, CLAUDE.md a docs/ jsou veřejné).
 - Data: 2026-11-02 smazány snapshoty a checkpointy sedmi velkých běhů v `resources/data/` (99 GB -> 218 MB), zůstaly `run_config.json`, CSV a grafy; jak je znovu spustit je v `plans.md` 11.8 (T5: `sbatch --export=ALL,T_MYR=60 slurm/koios_t5.sbatch`, ~8 min).
 - Pravidla, která se nemění: commit jen na vyžádání a na jméno uživatele (Martin-Smid, bez Co-Authored-By), push nikdy; mazat jen podle jmen, která uživatel schválí; novost nic nepřipisovat, dokud není přečtena literatura; čísla z agentů (jaxion, PyUltraLight) jsou nezkontrolovaná a srovnání není slepé.
-- Provozní: připojení `ssh koios` (Windows ssh-agent: `Start-Service ssh-agent`, potom `ssh-add`), skripty psát do souboru a `scp` (PowerShell kazí uvozovky), `set -u` v sbatch s EESSI zabije job, jedna volná GPU, N=384 nejde na P100, `/tmp` je lokální na uzlu, `--export=…MQ_LIST=1,0.3` rozdělí hodnotu čárkou. Další pasti v `plans.md` 11.7.
+- Provozní: Koios `ssh koios` (Windows ssh-agent: `Start-Service ssh-agent`, potom `ssh-add`), skripty psát do souboru a `scp` (PowerShell kazí uvozovky), `set -u` v sbatch s EESSI zabije job, N=384 nejde na P100, `/tmp` je lokální na uzlu, `--export=…MQ_LIST=1,0.3` rozdělí hodnotu čárkou; od 2026-11-23 jsou GPU na Koios plné cizími joby. Phoebe (A100): `ssh smidmar9@phoebe.fzu.cz`, oddíl `rocky10`, jedna GPU na agenta, viz `paper_runs/PHOEBE.md`. Další pasti v `plans.md` 11.7.
+
+## Článek BC: stav (2026-11-23)
+Pozadí: gravitace je U(n)-symetrická a stav s n složkami a společným profilem je otočený skalár, takže n-závislost může přijít jen přes statistiku granulí a přes prostorovou polarizační texturu. Kondenzace v kinetickém režimu je v literatuře hotová (Levkov+, Jain+, Chen+), v článku jen poznámka v příloze; Jain+ 2304.01985 změřili τ ≈ N τ0 pro rovné zastoupení.
+Balíčky: WP1 přesná lineární teorie a mapa platnosti, WP2 symetrie U(n) (hotové), WP3-WP5 a WP8 soliton s BH, publikované nastavení a srovnání s druhým kódem (zatím se nedělá), WP6/WP6b tření a rozptyl síly na sink v n-složkovém granulárním poli (měřeno), WP10 textura polarizace a kolaps (měřeno). Vyřazeno (skripty v `paper_runs/archive/`, nesmazané): WP7A (sink ve vyzrálém halu), WP7B (soliton se společným profilem), WP9 (kondenzace), víceslozková část WP3.
+Čísla, běžící joby (Phoebe, A100) a další kroky: soukromé `paper_runs/STATE.md` a `paper_runs/RESULTS.md` (nejsou v repu). Pravidlo pro sink: lambda = hbar/(m v) >= 3 buňky a softening <= 0,3 lambda; novost jen „podle našich znalostí" (rešerše není systematická).
+Kód: generátory `common.gaussian_fields(correlation=...)` a `textured_fields()` (v `paper_runs/`), testy `tests/spin/test_spin_correlated_fields.py`, `tests/spin/test_spin_textured_fields.py`, měření `tests/spin/granular_force.py`.
 
 ## TL;DR (2026-11-06)
 Hotovo, podrobnosti v `CLAUDE.md` (Known issues a session logy):
@@ -28,7 +35,7 @@ Otevřené (ověřeno v kódu 2026-11-06):
 1. **Částice a sinky: opravitelné 2026-11-06, ale výchozí je vypnuto** (`Simulation_Class.baryon_time_centered_force`, výchozí False, ~1,7× dražší krok, jen řád 2; `_time_centered_forces` v `Evolution_Class.py`): síla je průměr ze začátku a ze zkušebního konce kroku, test dýchajícího solitonu 1,3e-3 → 2,0e-5 r0, řád 2,21. Proti P100 baselines se výsledky mění nejvýš o 5e-6 (relativně); v realistickém případu (soliton + hvězdy + sink) o ~0,1 % a chyba vůči jemnému kroku klesne jen o ~16 %, převládá jiná chyba (příčina neměřena, hypotéza: vazba ψ a částic nebo podkroky). Řády 4/6 pořád zamrzlá síla.
 2. **Bondi akrece:** lokální `cs` a rychlost plynu vůči sinku existují (`sink.bondi_local = True`, `Sink_N_Body.py:16-17`, `:488`), ale **výchozí je False**, tedy konstantní `gas.cs`. Rychlost akrece bereme jako numerický test, ne fyzikální predikci.
 3. **Samointerakce** (issue 3): `Propagator_Class.get_self_int_potential` pořád počítá `pref*(psi^2 + 2 rho psi)`, `self_int` je od 2026-11-09 ve výchozím stavu False (experimentální, zdokumentováno). Zbývá případně opravit na g|psi|^2 s testem.
-4. **Výchozí hodnoty (rozhodnuto 2026-11-09):** `smooth_force=True`, `strict_time_step=True` (`h` nad limitem vyhodí `ValueError`), `self_int=False`. Testy, které potřebují bodový přijímač, mají `smooth_force=False` explicitně (oscilace v solitonu, binárka). **P100 reference pro sink případ je kvůli `smooth_force=True` třeba přegenerovat** (`compare` a `diagnostics-check` pro sink case jinak selžou).
+4. **Výchozí hodnoty (rozhodnuto 2026-11-09):** `smooth_force=True`, `strict_time_step=True` (`h` nad limitem vyhodí `ValueError`), `self_int=False`. Testy, které potřebují bodový přijímač, mají `smooth_force=False` explicitně (oscilace v solitonu, binárka). P100 reference byla obnovena z doby před časově vystředěnou silou; benchmarky sink případu běží s `smooth_force=False` (commit b3f3ca5).
 5. **Reference Quadro / RTX / GTX** jsou zastaralé (`complex128`, sinky). Uživatel 2026-11-06: přegenerovat asi není potřeba, rozhodnout před vydáním.
 6. **Akrece ULDM do sinku** a plán dalších kroků: sekce 2026-11-05 níže.
 7. **Vydání:** viz release checklist níže.
@@ -55,39 +62,6 @@ Chybí (ověřeno 2026-11-06):
 3. Popis parametrů sinku a doporučené rozsahy (ε/λ ≲ 0,15, λ ≥ 3 buňky); stránka o numerice v `docs/` není.
 4. Výkon a paměť (P100: N = 384 nejde, ~5 min na případ N = 256), tabulka a škálování.
 5. Nezávislý kód na stejném testu a T5 (jaxion a PyUltraLight jsou nerecenzované), jednotná mapa platnosti (viz článek BC).
-
-## Článek BC: tření a pád sinku (černé díry) ve vícesložkovém ULDM
-Přehled pro všechna sezení: `docs/clanek_BC_obsah.md` (tam jsou i pozadí, soliton a plán). Spojuje původní B (tření sinku, skalár) a C (vícesložková pole pod gravitací). Samostatné C jako „nový zákon n-závislosti" padlo: Jain+ 2304.01985 změřili τ ≈ N τ0 pro rovné zastoupení.
-Motivace (spolupracovník Erick, 2026-11-03): kondenzace v kinetickém režimu je v literatuře hotová (Levkov+ 1804.05857, Jain+, Chen+ 2304.01965), zajímavější je tření a pád BH ve vyšším spinu. Gravitace je U(N)-symetrická, takže n-závislost může jít jen přes statistiku (zrnitost ∝ 1/n, interference polarizací), ne novou sílu (očekávání, neověřeno).
-Osnova (uživatel): (1) úvod, problém, teorie vyšších spinů; (2) testy M_Q a ε/λ, tři režimy, kde přestává platit lineární teorie, srovnání s jaxion a PyUltraLight; (3) IC: (A) gaussovské pole vyzrálé do solitonu, sink do vzdálenosti r, doba pádu a pohyb, (B) stabilní soliton se sinkem vs bez (volný vs dressed); (4) rozlišení, krok, M_BH.
-
-### Co je změřeno
-**Sink v uniformním pozadí (skalár).** M_Q ≥ 3: simulace = přesná lineární teorie pro konečný periodický box do 0,8 %; M_Q ≤ 1 tření osciluje (fyzikální), střední hodnota = ustálený stav při M_Q = 1, o 15 % výš při 0,3. Pravidlo ε ≲ 0,3 λ, λ ≥ 3 buňky, pod 0,25 buňky se teorie nemění (< 0,3 %). Bodový přijímač porušuje hybnost a energii ∝ (ε/λ)², `smooth_force=True` ji obnoví (pod ~2 %, ~N^-2). Konvergence v N a H pod 0,5 %. Limita ε → 0 souhlasí s Lancasterem+ 2020 (C 3,276 vs 3,268 při M_Q 17,4; M_Q = 1 +2 %; M_Q = 0,3 +7-9 %). Chybí přesná reference pro ε → 0 při M_Q ≤ 1. T5 (BH v klidu v solitonu): 45,9 vs 46,9 Myr (jeden běh), ale drift E_total 0,6-0,8 % a rostoucí hybnost ψ + BH (příčina otevřená).
-
-**Čas vzniku solitonu vs počet složek.** IC: gaussovské pole, box 19,2 kpc, m = 2,5e-22 eV, ρ_mean 5e5 Msun/kpc³, řez |k| ≤ 8 módů, N = 64, 3 seedy, jen vlastní gravitace. Variance(ρ/ρ_mean) · n = 1 (testy `test_spin_granule_statistics.py`, `test_spin_independent_fields.py`). Čas zlomu [Gyr] (k = 3 / k = 5; n_eff = 1/Σf², u 1,52 a 2,27 jde o spin 1 s nerovnými zlomky, N = 6, 8, 9 jsou složená N-složková pole, ne spin 2):
-
-| n_eff | 1 | 1,52 | 2,27 | 3 (spin 1) | 5 (spin 2) | 6 | 8 | 9 (spin 4) |
-|---|---|---|---|---|---|---|---|---|
-| k = 3 | 9,2 ± 1,7 | 11,1 ± 0,8 | 15,6 ± 1,7 | 31,7 ± 5,2 | 48,9 ± 7,8 | 66,1 ± 8,8 | 96,0 ± 6,0 | 98,9 ± 4,6 |
-| k = 5 | 9,7 ± 1,4 | 11,5 ± 0,5 | 18,1 ± 2,3 | 39,6 ± 3,2 | 63,2 ± 10,3 | 81,6 ± 5,0 | 113,9 ± 14,0 | 125,9 ± 3,3 |
-
-Fit a·N^p: p = 1,25 ± 0,05 (k = 3), 1,33 ± 0,05 (k = 5); lineární τ ∝ N i exponenciála jsou vyloučeny, ale jen N = 64, 3 seedy, jedna definice zlomu (p závisí na k) a hrubší sampling u N ≥ 6 (0,8 Gyr). Skript `tests/spin/onset_times.py`, graf `resources/data/spin_onset_vs_neff.png`. Vzorec Jain+ t_a/t_skalár = 1/(2 f_a − Σf²) pro nerovné zlomky je **moje čtení rovnice 6, neověřené**; naměřeno je o 15-35 % pomalejší. Chen+ 2304.01965 nečteno.
-
-**Pád sinku do zralého solitonu** (N = 128; fáze 1: skalár 12 Gyr, spin 1 60 Gyr, spin 2 90 Gyr; fáze 2 `tests/spin/sink_infall.py`: sink 2,5e7 Msun, 4 kpc od píku, v klidu, `smooth_force`, softening 1,5 buňky, 3 Gyr; 5 / 5 / 3 seedy skalár / spin 1 / spin 2):
-- První pád k solitonu 0,105-0,113 Gyr, nezávisí na spinu, odpovídá volnému pádu v hmotě uvnitř 4 kpc (0,11 Gyr).
-- Pozdní usazení (střední vzdálenost sink-pík v 2-3 Gyr) 0,76 / 0,50 / 0,27 kpc, bloudění píku bez sinku 1,25 / 0,58 / 0,47 kpc: usazení sleduje bloudění solitonu, které s n klesá. Sink bloudění nezměnil. Pík je rozlišen na buňku 0,15 kpc, údaje pod ~0,3 kpc nejsou spolehlivé.
-- Citlivost (seed 1): pozdní usazení závisí na M_BH (10× menší se neusadí, tlumení ∝ M), softeningu (3 buňky nechá sink ~1 kpc od středu) a na H (bloudění solitonu je chaotické); doba prvního pádu na ničem z toho nezávisí.
-- **Je to zatím „bloudění solitonu klesá s n", ne nový efekt tření. O spinu jako příčině nepsat.** Rozdíl skalár vs spin 1 je v rámci změn při změně H a softeningu.
-
-### Plán (pořadí)
-1. Zrnitá síla na lehké sinky vs n (`tests/spin/granular_force.py`, běží na pozadí k 2026-11-06, výsledky zatím nejsou): ⟨Δv²⟩(t) a a_rms² pro n = 1, 3, 4, 5, 6 před kolapsem, očekávání a_rms² ∝ 1/n; pak těžký sink v pohybu.
-2. Rozlišení: fáze 1 při N = 192/256 (jádro má při N = 128 jen ~1,2 buňky); spin 1 se sinkem menší hmotnosti (blíž lineárnímu tření).
-3. Multikomponentní sink: energie a hybnost sinku + ψ, zda `Diagnostics` sčítá všechny složky (zatím jen vizuálně); tlumení přes energii sinku místo jednoho čísla.
-4. Zahřívání tracerů a rozptyl síly vs n; přečíst Chen+ 2304.01965.
-5. T6 (ε/dx, N, sponge vs periodické okraje), nezávislý kód na T5, adiabatický růst BH, mapa M_Q,eff v solitonu.
-6. Vícesložkový stacionární soliton: profil umíme jen pro stejné polarizace, pro různé rozšířit hledání, nebo použít stejné polarizace.
-7. Akrece ULDM do sinku (sekce 2026-11-05).
-Novost nelze tvrdit před přečtením celých textů Boey+2024 (2403.09038), Wang & Easther 2021, Boey+2025 (2504.16348), Buehler & Desjacques (2207.13740), Lancaster+2020, Jain+ 2304.01985, Chen+ 2304.01965.
 
 ## Příprava na vydání (release checklist, stav 2026-11-06)
 Hotovo: audit repa (`requirements.txt` smazán, závislosti v `pyproject.toml`; `.idea` není tracked; duplicitní `system_fucntions.py` odstraněn, zůstává `resources/Functions/system_fucntions.py`; volné skripty přesunuty do `examples/variety` a `plots/`), README (instalace), Sphinx dokumentace.

@@ -391,11 +391,13 @@ class SinkNBody(NBody):
         Jaxion-like Bondi accretion of *grid* gas onto sink particles.
 
         particles_accrete_gas from Jaxion:
+
         - Use CIC to sample surrounding cell densities.
         - Bondi rate per sink: dM_fac = dt * 4*pi*lambda*(G*M)^2 / c_s^3
         - Accrete from the 2^dim CIC corner cells: dm_corner = w_corner * dM_fac * rho_corner
         - Remove dm_corner from gas density (and optionally momentum/energy).
-       Parameters
+
+        Parameters
         ----------
         gas_system : NBodyGas-like
             Must provide `rho` and (optionally) `vx,vy,vz` and `rho_floor`.

@@ -1,13 +1,20 @@
-from resources.Functions.Schrodinger_eq_functions import *
-from resources.Errors.Errors import *
-import numpy as np
 import os
+
+import cupy as cp
+import numpy as np
 from scipy.interpolate import interp1d
+
+from resources.Errors.Errors import IncorrectPacketTypeError, InitWaveParamsError
+from resources.Functions.Schrodinger_eq_functions import gaussian_packet, lin_harmonic_oscillator
+
 
 class Packet():
     """
     A class for wave packet initialization. It is a helper of Wave_function (it does not inherit from it) and
     creates the initial wavefunction, based on the selected packet type.
+
+    The packet is a configuration object: means, st_deviations and momenta are read in the constructor (the momentum
+    factor is computed there once) and changing them afterwards is not supported.
     """
 
     def __init__(self, packet_type="gaussian",h_bar_tilde=1,dim =1, boundaries=None, potential=None, means=None, st_deviations=None, grids=None, dx=None, mass=1, omega=1, momenta=None,
@@ -47,7 +54,19 @@ class Packet():
         if self.grids is None or len(self.grids) != self.dim:
             raise ValueError("Grids must be provided for each dimension.")
         self._check_lengths()
+        self._check_values()
         self.momentum_propagator = self.compute_momentum_propagator()
+
+    def _check_values(self):
+        """Check that momenta and means are finite numbers and h_bar_tilde is finite and positive (InitWaveParamsError)."""
+        for tag, values in (("momenta", self.momenta), ("means", self.means)):
+            if not np.all(np.isfinite(np.asarray(values, dtype=float))):
+                raise InitWaveParamsError(message=f"{tag} must be finite numbers, got {list(values)}", tag=tag)
+        if not (np.isfinite(self.h_bar_tilde) and self.h_bar_tilde > 0):
+            raise InitWaveParamsError(
+                message=f"h_bar_tilde must be finite and positive, got {self.h_bar_tilde}",
+                tag="h_bar_tilde"
+            )
 
     def _check_lengths(self):
         """Check that means, st_deviations and momenta have one entry per dimension (InitWaveParamsError)."""
@@ -71,16 +90,14 @@ class Packet():
         return np.zeros(self.grids[0].shape, dtype=np.complex128)
     
     def compute_momentum_propagator(self):
-        """Compute the kinetic propagator based on Fourier space components."""
+        """Compute the real-space plane-wave phase factor exp(i p . x / h_bar_tilde) used to initialize the packet momentum."""
         # double precision: the phase p x / h_bar_tilde reaches tens of radians, single precision would add ~1e-7 per radian
-        momenta = [
-            1j * np.array((momentum / self.h_bar_tilde) * grid , dtype=np.float64)
-            for momentum, grid in zip(self.momenta, [cp.asnumpy(g) for g in self.grids])]
-        summed_momenta = np.zeros_like(momenta[0])
-        for momentum in momenta:
-            summed_momenta += momentum
-
-        return np.exp(summed_momenta)
+        if all(momentum == 0 for momentum in self.momenta):
+            return np.ones(self.grids[0].shape, dtype=np.complex128)
+        phase = np.zeros(self.grids[0].shape, dtype=np.float64)
+        for momentum, grid in zip(self.momenta, self.grids):
+            phase += (momentum / self.h_bar_tilde) * cp.asnumpy(grid).astype(np.float64, copy=False)
+        return np.exp(1j * phase)
 
     def create_psi_0(self):
         """
@@ -94,7 +111,7 @@ class Packet():
             FileNotFoundError: If packet_type is a profile file (or a pathlib.Path) that does not exist.
             IncorrectPacketTypeError: If packet_type is not recognized.
         """
-        # Validation of means, standard deviations and momenta (they may have been changed after the constructor)
+        # The constructor has checked the lengths already; repeated here as a safeguard
         self._check_lengths()
 
         # Check if packet_type is a file path (a pathlib.Path is always a file)
@@ -152,9 +169,9 @@ class Packet():
         st_deviations_arr = np.array(self.st_deviations)
         # Stack grids for proper broadcasting
         # grids_stacked = np.stack(self.grids, axis=0)
-        psi_0 = cp.ones_like(self.grids[0])
+        psi_0 = cp.ones(self.grids[0].shape, dtype=cp.float64)
         for i in range(len(self.grids)):
-            psi_0 *= gaussian_packet(self.grids[i], means_arr[i], st_deviations_arr[i])
+            psi_0 *= gaussian_packet(cp.asarray(self.grids[i], dtype=cp.float64), means_arr[i], st_deviations_arr[i])
         psi_0 = cp.asnumpy(psi_0)  # the initial psi is a NumPy array (moved to the GPU in Evolution_Class.evolve)
 
         return psi_0 + 0j
@@ -203,7 +220,12 @@ class Packet():
             0.0 1.0 -4.75
             ...
         Returns:
-            numpy.ndarray: The loaded wave function data as a numpy array.
+            numpy.ndarray: The loaded wave function data (r, phi) as a float64 array sorted by r.
+
+        Raises:
+            FileNotFoundError: If the file does not exist.
+            ValueError: If a number cannot be parsed, there are no data rows with 3+ columns, fewer than 2 rows,
+                a NaN or infinite value, a negative r or a repeated r (the message names the file).
         """
         data = []
         try:
@@ -227,7 +249,17 @@ class Packet():
 
         if not data:
             raise ValueError(f"no data rows with at least 3 columns in '{file_path}'")
-        return np.array(data, dtype=np.float64)
+        table = np.array(data, dtype=np.float64)
+        if len(table) < 2:
+            raise ValueError(f"the profile '{file_path}' needs at least 2 data rows, found {len(table)}")
+        if not np.all(np.isfinite(table)):
+            raise ValueError(f"the profile '{file_path}' contains NaN or infinite values")
+        table = table[np.argsort(table[:, 0], kind="stable")]  # the mass integrals need r in increasing order
+        if table[0, 0] < 0:
+            raise ValueError(f"the profile '{file_path}' has a negative r ({table[0, 0]})")
+        if np.any(np.diff(table[:, 0]) <= 0):
+            raise ValueError(f"the profile '{file_path}' has a repeated r; r must be strictly increasing after sorting")
+        return table
 
     # In _create_LHO_packet method
     def _create_LHO_packet(self):
@@ -237,6 +269,16 @@ class Packet():
         Returns:
             np.ndarray: The LHO ground state with unit mass (NumPy, complex128).
         """
+        # Only this packet type uses dx (normalization) and, for a non-positive st_deviation, omega
+        dx = np.asarray(self.dx, dtype=float)
+        if not np.all(np.isfinite(dx) & (dx > 0)):
+            raise InitWaveParamsError(message=f"LHO needs finite positive dx, got {self.dx}", tag="dx")
+        st_deviations = np.asarray(self.st_deviations, dtype=float)
+        if np.any(~(st_deviations > 0)) and not (np.isfinite(self.omega) and self.omega > 0):
+            raise InitWaveParamsError(
+                message=f"LHO with a non-positive st_deviation needs finite positive omega, got {self.omega}",
+                tag="omega"
+            )
         # Pass self to lin_harmonic_oscillator (it returns a CuPy array)
         psi_0 = cp.asnumpy(lin_harmonic_oscillator(self))
         return psi_0 + 0j

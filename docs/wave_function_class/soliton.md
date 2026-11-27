@@ -8,7 +8,7 @@ This page describes how `Wave_function` reads a soliton profile from a file, res
 (wf-profile-file)=
 ## The profile file
 
-`Packet.read_ground_state_data` reads a plain text file: lines starting with `#` are skipped, every other line is split on whitespace, and a line with at least three columns gives one row $(r,\ \phi)$ (the third column, $U$, is not used; lines with fewer columns are skipped without a message). The values are held as **`float64`**.
+`Packet.read_ground_state_data` reads a plain text file: lines starting with `#` are skipped, every other line is split on whitespace, and a line with at least three columns gives one row $(r,\ \phi)$ (the third column, $U$, is not used; lines with fewer columns are skipped without a message). The values are held as **`float64`** and sorted by $r$. A file with fewer than 2 rows, a NaN or infinite value, a negative $r$ or a repeated $r$ raises `ValueError` ([Wave packet](wp-validation)).
 `resources/solitons/GroundState(1).dat` has two comment lines (`#-4.756...  -2.453...` and `#r phi U`) and 2049 data lines: 2048 rows at equal spacing $0.005764533\ldots$ ($r=0$ to 11.8) and a last row at $r = 11.800000000001$, $\phi(0)=1$, $\phi(r_\mathrm{max})=0$ **[run]**. The values correspond to the dimensionless Schrödinger–Poisson system with $\tilde\hbar=G=1$ (this is how the code uses them: the conversion factor below is $1$ for `use_units=False`).
 The last two $r$ values differ ($11.8$ and $11.800000000001$); the interpolated values are finite (no NaN in $\psi$ **[run]**, **[test: `test_wave_packet_fixes.py`]**).
 

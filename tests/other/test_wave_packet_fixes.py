@@ -6,7 +6,7 @@
     3) grids=None or a wrong number of grids raises ValueError ("Grids must be provided for each dimension."),
     4) momenta: the default is not a shared object and has dim entries; a wrong length raises InitWaveParamsError (tag "momenta", after means and st_deviations),
     5) a Gaussian needs finite st_deviations > 0 (InitWaveParamsError, tag "st_deviations"); the LHO keeps 0 as "use omega",
-    6) profile file: unsorted rows and tab-separated columns are accepted, a single row raises nothing (finite field), an unknown packet_type string raises
+    6) profile file: unsorted rows and tab-separated columns are accepted, a single row raises ValueError, an unknown packet_type string raises
        IncorrectPacketTypeError, no data row with 3+ columns -> ValueError, non-numeric value -> ValueError with file and line number,
        a missing file keeps FileNotFoundError, a pathlib.Path works (existing: same field as the str; missing: FileNotFoundError),
        GroundState(1).dat is read as the plain float64 (r, phi) table,
@@ -155,12 +155,14 @@ def check_6():
         expect(FileNotFoundError, lambda: make_packet(sim, tmp / "missing_no_extension").create_psi_0())
 
         for name, text in (("unsorted.dat", "# r phi U\n1.0 0.5 -3.0\n0.0 1.0 -4.0\n2.0 0.1 -2.0\n"),
-                           ("single_row.dat", "0.0 1.0 -4.0\n"),
                            ("tabs.dat", "0.0\t1.0\t-4.0\n1.0\t0.5\t-3.0\n3.0\t0.0\t-1.0\n")):
             accepted = tmp / name
             accepted.write_text(text)
             field = make_packet(sim, str(accepted)).create_psi_0()          # no error
             assert np.all(np.isfinite(field)), f"{name} must give a finite field"
+        single = tmp / "single_row.dat"
+        single.write_text("0.0 1.0 -4.0")
+        expect(ValueError, lambda: make_packet(sim, str(single)).create_psi_0(), "single_row.dat")
         expect(IncorrectPacketTypeError, lambda: make_packet(sim, "no_such_type").create_psi_0(), "no_such_type")
 
         as_str = make_packet(sim, PROFILE).create_psi_0()

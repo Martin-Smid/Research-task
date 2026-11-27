@@ -1,7 +1,7 @@
 # Sink formation
 
 Reference for the `sink_formation` argument of `Simulation_Class` (key table and a short summary are in
-`docs/simulation_class.md`). Written for LLM agents; verified against commit `b3f3ca5` (2026-11-23) by reading the code unless a
+`docs/simulation_class/index.md`). Written for LLM agents; verified against commit `b3f3ca5` (2026-11-23) by reading the code unless a
 statement says otherwise.
 
 Code path: `Simulation_Class.__init__` stores the dict in `sim._sink_cfg` -> `Simulation_Class.initialize_simulation` calls
@@ -63,7 +63,7 @@ re-run for this document).
 
 ## Related switches (not part of the dict)
 
-Set on the instance before `evolve`; see "Class-level switches" in `docs/simulation_class.md`.
+Set on the instance before `evolve`; see "Class-level switches" in `docs/simulation_class/configuration.md`.
 
 - `sim.sink_accretion = True`: sinks eat gas and particles before every step. Bondi accretion uses the constant `gas.cs`
   by default; `sink.bondi_local = True` (class attribute of `SinkNBody`) switches to the Bondi-Hoyle-Lyttleton rate with the local

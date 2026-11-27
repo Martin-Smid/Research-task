@@ -17,4 +17,16 @@ Generated from the docstrings. TODO: complete and translate the docstrings of th
 
 .. automodule:: resources.Classes.Nbody_classes.Sink_N_Body
    :members: SinkNBody
+
+.. automodule:: resources.Classes.Propagator_Class
+   :members: Propagator_Class
+
+.. automodule:: resources.Classes.Evolution_Class
+   :members: Evolution_Class
+
+.. automodule:: resources.Classes.Scribe_Class
+   :members: Scribe
+
+.. automodule:: resources.Classes.Diagnostics_Class
+   :members: Diagnostics
 ```

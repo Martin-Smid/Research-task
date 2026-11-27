@@ -23,3 +23,7 @@ Added 2026-10-30..11-02: `t5_bh_soliton.py` (T5: black hole released at rest in 
 momentum of psi + BH from the snapshots, plot); `test_time_step_strict.py` (in `run_all.py`); the spin tests live in `tests/spin/` (see its README; not in `run_all.py`).
 Everything that guards the code in one go on the cluster: `sbatch slurm/koios_tests_all.sbatch` (run_all, spin tests, bitwise `compare` and `diagnostics-check` against the P100 set, ~10 min; the last line
 of its log lists the failed steps).
+
+Spin and multicomponent generators (`tests/spin/`, own README, not in `run_all.py`): besides the spin tests there are `test_spin_correlated_fields.py` (partially correlated components) and `test_spin_textured_fields.py` (polarization-texture initial conditions and the purity diagnostic).
+
+`other/test_evolution_output_files.py` (in `run_all.py`, N = 16, about 1 min): `particle_trajectory.csv` has a row for every time $0 \ldots t_\mathrm{total}$, `max_locations.txt` has `t = 0` once and `num_steps + 1` rows, the text files get their header after a resume into a new `output_directory`, and the radial profile at a save step is centred on the density maximum of the saved state.

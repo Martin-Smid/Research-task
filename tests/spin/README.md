@@ -1,6 +1,6 @@
 # Spin tests
 
-Five plain Python scripts that check the spin (vector / tensor) part of the solver. Each prints `PASS` or raises
+Plain Python scripts that check the spin (vector / tensor) and multicomponent part of the solver. Each prints `PASS` or raises
 an `AssertionError`. They need the same CUDA/CuPy environment as the simulation. Gravity only, no baryons.
 
 | script | what it checks |
@@ -10,6 +10,8 @@ an `AssertionError`. They need the same CUDA/CuPy environment as the simulation.
 | `test_spin_scalar_reduction.py` | A spin-s vector whose components share one spatial profile evolves exactly like the scalar field (spin 1, 2, 3; random amplitudes and a single polarization). |
 | `test_spin_granule_statistics.py` | Density granule statistics: n = 2s+1 independent white Gaussian polarization fields (N = 64, gravity off) give rho/rho_mean ~ Gamma(n, 1/n), i.e. variance(delta) = 1/n and skewness(delta) = 2/sqrt(n), and these stay unchanged under free evolution (100 steps). Also prints what the code's own amplitudes (one shared spatial profile for all components) give: variance * n = n instead of 1. |
 | `test_spin_independent_fields.py` | The opt-in generator `Wave_vector_class(..., independent_fields=True, power_spectrum=None)`: every polarization gets its own Gaussian random field, `psi_m = a_m g_m`, with mass fractions `a_m^2` (equal by default). Checks that the code's own fields reproduce Gamma(n, 1/n) (s = 1, 2, 3, t = 0 and after free evolution), that unequal fractions give variance = sum f_m^2, exact component and total masses, seed reproducibility and uncorrelated components, that the momentum factor is applied exactly once, and that the default path (one shared profile) is unchanged. |
+| `test_spin_correlated_fields.py` | The generator `paper_runs/common.gaussian_fields(correlation=C)` (private work area) builds partially correlated components (amplitude correlation C): measured correlation = C, Var(rho/<rho>) * n_eff = 1 for n = 2, 3 and C = 0, 0.5, 0.9, 1 (n_eff = n / (1 + (n - 1) C^2)) and for an unequal-fraction correlation matrix, C = 1 is rank one, C = 0 reproduces the independent fields, the default path is bitwise unchanged. |
+| `test_spin_textured_fields.py` | The initial-condition generator `textured_fields()` (polarization texture psi_a = sqrt(rho) e_a, e complex for eps > 0, `paper_runs/WP10_textured_collapse.py`) and the core-purity diagnostic P = tr(M^2)/(tr M)^2: eps = 0 is a rotated scalar, the density is identical for every eps, n and N (same seed), P is invariant under a global U(n) rotation, the mean density is exact, a separate polarization mode cut-off (`k_pol`) and the energy-matched scalar control. |
 
 ## How to run
 
@@ -21,6 +23,8 @@ python tests/spin/test_spin_rotation_invariance.py
 python tests/spin/test_spin_scalar_reduction.py
 python tests/spin/test_spin_granule_statistics.py
 python tests/spin/test_spin_independent_fields.py
+python tests/spin/test_spin_correlated_fields.py
+python tests/spin/test_spin_textured_fields.py
 ```
 
 (Windows: `.\venv\Scripts\python.exe tests\spin\test_spin_basis.py`, and so on.)
@@ -129,3 +133,4 @@ n_eff = 3 (equal fractions): 31.7 +- 5.2 Gyr and 39.6 +- 3.2 Gyr, 3 seeds; n_eff
 | `sink_infall.py` | Phase 2 of the sink-infall study: start a new segment from a finished `spin_gravity_comparison.py` run, drop a sink at distance `DIST` from the soliton, evolve (`NOSINK=1` gives the control without the sink). Environment variables in its docstring. |
 | `plot_infall.py` | Sink-to-peak distance versus time from the output of `sink_infall.py`. |
 | `test_composite_components.py` | Test (run alone, `PASS`): the n-component fields for s = 1.5, 2.5, 3.5, 4 have n components of equal mass and variance(rho / rho_mean) * n = 1 within 5 %. Not part of `tests/run_all.py`. |
+| `granular_force.py` | Random force on light test sinks in a granular n-component background before the collapse (`run`, then `report`): `<|dv|^2>(t)` and the rms acceleration; expectation a_rms^2 * n = const. |

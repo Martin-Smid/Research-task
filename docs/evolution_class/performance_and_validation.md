@@ -1,0 +1,117 @@
+(ev-cost)=
+# Performance and validation
+
+## Cost
+
+FFT counts were obtained by counting calls of `cp.fft.fftn`, `ifftn`, `rfftn` and `irfftn` (N = 16, one wave function, 3D; run 2026-11-24, commit `f47ce8c`).
+A Poisson solve is one `rfftn` + one `irfftn` of the real density ([Propagators](../propagator_class/numerics_and_equations.md)); the transforms of ψ are complex
+(`fftn` / `ifftn`). The numbers below are `rfftn` / `irfftn` and `fftn` / `ifftn`.
+
+| Operation | `rfftn` / `irfftn` | `fftn` / `ifftn` |
+|---|---|---|
+| ψ kick (Poisson solve, shared by all components) | 1 / 1 | 0 / 0 |
+| ψ drift, per wave function | 0 / 0 | 1 / 1 |
+| force grids $-\nabla\Phi$ (`compute_force_grids_from_potential`, 3D) | 1 / 3 | 0 / 0 |
+| energy record, one wave function (K: 2 `fftn` + 6 `ifftn` per component; W: one Poisson) | 1 / 1 | 2 / 6 |
+| energy record, extra per wave function | 0 / 0 | 2 / 6 |
+| sponge, extra per kick (`_book_sponge_energy`, no sinks) | 1 / 1 | 2 / 0 |
+| analytic sink potential, extra per kick and per record | 0 / 0 | 0 / 1 |
+
+| Configuration | `rfftn` / `irfftn` and `fftn` / `ifftn` per interior step | total (as with complex transforms) |
+|---|---|---|
+| order 2, ULDM only | 1 / 1 and 1 / 1 | 2 / 2 |
+| order 2, particles | 2 / 4 and 1 / 1 | 3 / 5 |
+| order 2, particles, time-centred force | 4 / 8 and 1 / 1 | 5 / 9 |
+| order 2, one sink system (`smooth_force`) with `sink_accretion` | 3 / 7 and 4 / 5 | 7 / 12 |
+| order 2, sponge, no baryons | 2 / 2 and 3 / 1 | 5 / 3 |
+| order 4, ULDM only | 5 / 5 and 4 / 4 | 9 / 9 |
+| order 6, ULDM only | 7 / 7 and 8 / 8 | 15 / 15 |
+
+The totals equal the numbers of the complex-transform version; the real transforms process only the half spectrum. The last step of an order-2 run has one more kick
+(+1 / +1 in `rfftn` / `irfftn`; with sinks +1 / +2 in total). An energy record adds 3 / 7 (one wave function), 5 / 10 with a sink system (run).
+Orders 4 and 6 with baryons add the force grids at each of their 5 or 7 kicks, and more than one wave function adds per-component terms (both derived
+from the code, not counted).
+
+### Configurable, optional and always executed
+
+Configurable frequency (cannot be switched off: `diagnostics_every` and `save_every` are clipped to at least 1, and the `t = 0` record and snapshot and the final
+checkpoint are always written): energy records (`diagnostics_every`); snapshots, checkpoints, radial profile and rotation curves (`save_every`).
+Optional: `save_max_vals`; the sponge; the time-centred force; `static_potential`; the sink switches. Every step regardless of options: one
+`_compute_total_density`, one density-maximum search for `dim == 3` (an `argmax` with a host read; the `max_locations.txt` row is built on the host and
+written at save steps) and the progress bar. The sink propagator is applied only when a sink system exists, and zero self-interaction and sponge grids are
+not added to the kick potential when those features are off.
+
+### Wall time per step
+
+`Evolution_Class.evolve` only; N = 32, 40 steps, one soliton, order 2, no baryons, RTX 3070 notebook, best of six runs (2026-11-23).
+
+```{warning}
+Values scatter by 1–2 ms between sessions, `save_every=1` also depends on the disk, and small grids are dominated by launch and host-sync
+latency, so do not extrapolate.
+```
+
+| Setting | ms / step |
+|---|---|
+| `diagnostics_every=1000, save_every=1000` (baseline; one record at `t = 0`) | 15.8 |
+| `diagnostics_every=3` (default) | 20.1 |
+| `diagnostics_every=1` | 28.7 |
+| `save_every=10` | 19.6 |
+| `save_every=1` (snapshot, profile, checkpoint every step) | 58.5 |
+| `use_sponge=True` | 20.4 |
+| `save_max_vals=True` | 15.8 |
+
+(ev-validation)=
+## Validation status
+
+**Verified against:** branch `working_with_chat`, 2026-11-24, commit `9201d6b`. Status markers used on this page:
+
+| Marker | Meaning |
+|---|---|
+| **[run]** | confirmed by a short run (N = 16–32, at most 40 steps, RTX 3070 notebook) |
+| **[test: `name`]** | covered by the named test in `tests/` |
+| **[unverified]** | only read in the code, or not run for this page |
+
+None of the runs are evidence of convergence at production resolution.
+
+| Statement (page) | Evidence |
+|---|---|
+| Saved times, e.g. `accessible_times = [0, 0.004, 0.008, 0.01]` ([Index](index.md)) | **[run]** |
+| State at interior times: \|ψ\|² equal to 3e-17, phase differs by 0.016 of the maximum after 5 steps (N = 16); a manual half kick reproduces the final state of a 5-step run ([Integration](integration.md)) | **[run]** |
+| Time-centred force ([Integration](integration.md)) | **[test: `tests/particle/test_particle_time_centered_force.py`]** |
+| Gas with order ≠ 2 raises `ValueError` before the loop ([Integration](integration.md)) | **[run]** |
+| Pure ULDM with orders 4 and 6 starts and finishes ([Integration](integration.md)) | **[run, N = 16, 10 steps]**; accuracy for baryons not claimed |
+| Kicks and drifts of the order 4 and 6 coefficients each sum to 1; coefficient values | obtained by running `_calculate_coefficients_and_propagators` |
+| Repeated `evolve()` after a finished run: new `Evolution_Class`, new folder, half kick, energies continue ([API](api.md)) | **[run]** |
+| `use_gravity=False`: `max\|phi_grav\| = 0`, `max\|phi_sink\|` unchanged ([API](api.md)) | **[run]** |
+| `compute_energy` equals the last row of `energy.csv` ([API](api.md)) | **[run]** |
+| `compute_rotation_curves` outside the loop ([API](api.md)) | **[unverified]** |
+| Manual kick/drift loop (N = 16, 5 steps) is bitwise identical to `evolve` ([API](api.md)) | **[run]** |
+| Forces from a density snapshot ([API](api.md)) | **[run, N = 32]** |
+| Restart appends duplicate rows to the text files in the original folder; `energy.txt` and `metadata.txt` list each time once ([API](api.md)) | **[run]** |
+| Headers written into a new `output_directory` after resume ([API](api.md)) | **[test: `tests/other/test_evolution_output_files.py`]** |
+| Example schedule: 10 steps, `save_every=4`, `diagnostics_every=3` ([Outputs](outputs_and_diagnostics.md)) | **[run]** |
+| Single-particle trajectory tracking; 11 rows for 10 steps, `save_every=4` ([Outputs](outputs_and_diagnostics.md)) | **[run]**, **[test: `tests/other/test_evolution_output_files.py`]** |
+| Rows and headers of `particle_trajectory.csv` and `max_locations.txt`, centre of the radial profile ([Outputs](outputs_and_diagnostics.md)) | **[test: `tests/other/test_evolution_output_files.py`]** |
+| `max_values.csv` header `s=None` for spin 0 ([Outputs](outputs_and_diagnostics.md)) | **[run]** |
+| A `resume` into the same folder appends a second `lifecycle` entry ([Outputs](outputs_and_diagnostics.md)) | **[run]** |
+| Energy units mass × (length/time)² ([Outputs](outputs_and_diagnostics.md)) | **[unverified]**: derived from the definitions, not checked numerically |
+| FFT counts per operation and configuration ([Cost](ev-cost)) | **[run, N = 16, one wave function, 3D]** |
+| FFT counts of orders 4 and 6 with baryons, and with more than one wave function | **[unverified]**: derived from the code, not counted |
+| Optional versus always-executed work | code reading |
+| Wall time per step | **[run, 2026-11-23]** |
+
+## Source pointers
+
+Where the behaviour lives, by function name (moved out of the user pages).
+
+| Topic | Code |
+|---|---|
+| Total density, sink potential | `_compute_total_density`, `_compute_sink_potential_analytic_kspace` |
+| Density maximum | `_density_max_location` |
+| Loop hooks | `_perform_sink_accretion`, `_perform_sink_merging`, `_check_and_form_sinks`, `_perform_evolution_step`, `_finalize_evolution` |
+| Order 2 | `_evolve_order_2`, `_kick_all_wave_functions`, `_drift_all_wave_functions`, `_baryon_environment`, `_set_gas_potential`, `_book_sponge_energy` |
+| Time-centred force | `_time_centered_forces` |
+| Orders 4 and 6 | `_evolve_order_4`, `_evolve_order_6`; coefficients from `_calculate_coefficients_and_propagators` |
+| Particle, sink and gas integrators | `NBody.drift`, `SinkNBody.drift`, `NBodyGas.drift` |
+| Energy diagnostics | `Diagnostics.compute_energy`, `Scribe.log_energy_detailed`, `SinkNBody.potential_energy_analytic` |
+| Output files and restart headers | `Scribe.setup_directories`, `Scribe.save_snapshots`, `Scribe.save_final_state`, `Scribe.write_missing_headers` |

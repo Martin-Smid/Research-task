@@ -4,7 +4,7 @@
 {py:class}`Packet <resources.Classes.Wave_Packet_Class.Packet>` (`resources/Classes/Wave_Packet_Class.py`) builds the initial field $\psi_0$ on the simulation grid from a packet description or a profile file, and the momentum factor that
 `Wave_vector_class` applies to the components. It is a helper of {py:class}`Wave_function <resources.Classes.Wave_function_class.Wave_function>` ([Wave function](../wave_function_class/index.md)): every `Wave_function` creates one `Packet` and keeps it as `packet_creator`. Users do not create it directly. It is a stand-alone class (it does not inherit from `Wave_function`).
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772` plus uncommitted changes of `Wave_Packet_Class.py` and the new `tests/other/test_wave_packet_fixes.py` (commit hash to be filled in after the commit); `Schrodinger_eq_functions.py` (the LHO function) is identical to the commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table), `tests/other/test_wave_packet_fixes.py` and the new `tests/other/test_lho_analytic.py` (commit hash to be filled in after the commit); `Schrodinger_eq_functions.py` is identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 | Page | Content |
 |---|---|
@@ -68,13 +68,7 @@ $$
 f(\mathbf x)=\exp\!\Big(i\sum_d \frac{p_d}{\tilde\hbar}\,x_d\Big),
 $$
 
-computed in `compute_momentum_propagator` in the constructor, for every packet type, from the NumPy copies of the grids, and stored as `momentum_propagator`: a **`complex64`** array of shape `(N,) * dim`. The argument is evaluated in single precision, so $\lvert f\rvert$ differs from 1 by up to $1.2\times10^{-7}$ and the phase error grows with the phase (N = 32, box $L=19.2$ **[run]**):
-
-| $p$ | largest phase (rad) | $\max\lvert f-f_{64}\rvert$ against the same formula in `float64` | $\max\big\lvert\lvert f\rvert-1\big\rvert$ |
-|---|---|---|---|
-| 0.2 | 0.2 | $2.9\times10^{-8}$ | $1.2\times10^{-7}$ |
-| 5 | 6.1 | $2.4\times10^{-7}$ | $1.2\times10^{-7}$ |
-| 50 | 61 | $1.8\times10^{-6}$ | $6.0\times10^{-8}$ |
+computed in `compute_momentum_propagator` in the constructor, for every packet type, from the NumPy copies of the grids, and stored as `momentum_propagator`: a **`complex128`** array of shape `(N,) * dim`, evaluated in double precision (N = 32, box $L=19.2$, $p=0.2,\ 5,\ 50$ with phases up to 61 rad: $\max\big\lvert\lvert f\rvert-1\big\rvert\le2.2\times10^{-16}$ **[run]**, **[test: `test_wave_packet_fixes.py`]** against the closed form to $10^{-14}$).
 
 For zero momenta $f=1$ exactly (checked by `tests/spin/test_spin_independent_fields.py`). $p/\tilde\hbar$ is the wavenumber; the factor is periodic in the box only if $p\,L/\tilde\hbar$ is a multiple of $2\pi$, which is not checked.
 
@@ -87,8 +81,8 @@ For zero momenta $f=1$ exactly (checked by `tests/spin/test_spin_independent_fie
 | `compute_momentum_propagator()` | the factor $f$ |
 | `return_blank()` | `np.zeros(grids[0].shape, complex128)` |
 | `_create_gaussian_packet()`, `_create_LHO_packet()`, `_create_ground_state(file_path)` | the three constructions; the LHO one calls `lin_harmonic_oscillator(self)` (`resources/Functions/Schrodinger_eq_functions.py`), the Gaussian one `gaussian_packet` of the same module |
-| `read_ground_state_data(file_path)` | the profile table as a `float32` array of shape `(rows, 2)` ([file format](wf-profile-file)); a file without a line of three or more columns raises `ValueError` |
-| `compute_original_soliton_mass(file_path)` | $4\pi\int\phi^2r^2dr$ (trapezoidal rule, no unit factor); $\tilde\hbar^2/G$ times it equals $M_\mathrm{file}$ of `Wave_function` to $10^{-8}$ (3.8827653 and $5.309007\times10^{7}$ for `GroundState(1).dat` **[run]**) |
+| `read_ground_state_data(file_path)` | the profile table as a `float64` array of shape `(rows, 2)` ([file format](wf-profile-file)); a file without a line of three or more columns raises `ValueError` |
+| `compute_original_soliton_mass(file_path)` | $4\pi\int\phi^2r^2dr$ (trapezoidal rule, no unit factor); $\tilde\hbar^2/G$ times it equals $M_\mathrm{file}$ of `Wave_function` to $10^{-15}$ ($3.8827653$ and $5.3090068343838\times10^{7}$ for `GroundState(1).dat` **[run]**) |
 
 (wp-validation)=
 ## Input checks (what happens)
@@ -104,7 +98,7 @@ For zero momenta $f=1$ exactly (checked by `tests/spin/test_spin_independent_fie
 | a line of a profile file with a non-numeric value in the first two columns | `ValueError` with the file name and the line number |
 | a profile file without a line of three columns (only comments, or two columns) | `ValueError` (message `no data rows with at least 3 columns in '<file>'`) |
 | profile rows not sorted in $r$, tab-separated columns | accepted (`interp1d` sorts) |
-| a profile with a single row | no error; the field contains NaN (0/0 in the `interp1d` slope) |
+| a profile with a single row | no error; the field is finite (the value at $r=0$ on the cell at the centre, 0 elsewhere) |
 
 ```{toctree}
 :hidden:

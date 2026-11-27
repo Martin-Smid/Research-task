@@ -6,10 +6,10 @@
     3) grids=None or a wrong number of grids raises ValueError ("Grids must be provided for each dimension."),
     4) momenta: the default is not a shared object and has dim entries; a wrong length raises InitWaveParamsError (tag "momenta", after means and st_deviations),
     5) a Gaussian needs finite st_deviations > 0 (InitWaveParamsError, tag "st_deviations"); the LHO keeps 0 as "use omega",
-    6) profile file: unsorted rows and tab-separated columns are accepted, a single row raises nothing (the field has NaN), an unknown packet_type string raises
+    6) profile file: unsorted rows and tab-separated columns are accepted, a single row raises nothing (finite field), an unknown packet_type string raises
        IncorrectPacketTypeError, no data row with 3+ columns -> ValueError, non-numeric value -> ValueError with file and line number,
        a missing file keeps FileNotFoundError, a pathlib.Path works (existing: same field as the str; missing: FileNotFoundError),
-       GroundState(1).dat is read as the plain float32 (r, phi) table,
+       GroundState(1).dat is read as the plain float64 (r, phi) table,
     7) the Gaussian has the documented mass prod_d 1 / (2 sqrt(pi) sigma_d)."""
 
 from contextlib import redirect_stdout
@@ -160,10 +160,7 @@ def check_6():
             accepted = tmp / name
             accepted.write_text(text)
             field = make_packet(sim, str(accepted)).create_psi_0()          # no error
-            if name != "single_row.dat":
-                assert np.all(np.isfinite(field)), f"{name} must give a finite field"
-            else:
-                assert not np.all(np.isfinite(field)), "a single row gives NaN (0/0 in interp1d); the doc says so"
+            assert np.all(np.isfinite(field)), f"{name} must give a finite field"
         expect(IncorrectPacketTypeError, lambda: make_packet(sim, "no_such_type").create_psi_0(), "no_such_type")
 
         as_str = make_packet(sim, PROFILE).create_psi_0()
@@ -174,9 +171,9 @@ def check_6():
         shutil.rmtree(tmp, ignore_errors=True)
 
     plain = np.array([[float(v) for v in line.split()[:2]] for line in open(PROFILE) if len(line.split()) >= 3 and not line.strip().startswith("#")],
-                     dtype=np.float32)
+                     dtype=np.float64)
     table = pk.read_ground_state_data(PROFILE)
-    assert table.dtype == np.float32 and np.array_equal(table, plain), "the profile table must be the plain float32 (r, phi) table"
+    assert table.dtype == np.float64 and np.array_equal(table, plain), "the profile table must be the plain float64 (r, phi) table"
 
 
 def check_7():
@@ -193,9 +190,36 @@ def check_7():
         assert abs(mass / exact - 1) < 1e-6, f"dim {dim}: Gaussian mass {mass} vs {exact}"
 
 
+def check_8():
+    """The momentum factor is complex128 (float64 phase) and the profile table is float64: no duplicated r, no interp1d warning."""
+    sim = make_sim()
+    p = 5.0
+    pk = make_packet(sim, momenta=[p, 0.0, -2.0])
+    factor = pk.momentum_propagator
+    x, y, z = (cp.asnumpy(g) for g in sim.grids)
+    exact = np.exp(1j * (p / sim.h_bar_tilde * x + 0.0 * y - 2.0 / sim.h_bar_tilde * z))
+    assert factor.dtype == np.complex128, factor.dtype
+    assert np.abs(factor - exact).max() < 1e-14, np.abs(factor - exact).max()
+    assert np.all(make_packet(sim).momentum_propagator == 1)
+    pf = make_packet(sim, PROFILE)
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        table = pf.read_ground_state_data(PROFILE)
+        pf.create_psi_0()
+    assert table.dtype == np.float64, table.dtype
+    assert np.all(np.diff(table[:, 0]) > 0), "r must be strictly increasing in float64"
+    assert not [w for w in caught if "divide by zero" in str(w.message)], "no interp1d warning is expected"
+    ref = np.loadtxt(PROFILE)
+    mass = np.trapz(4 * np.pi * ref[:, 0] ** 2 * ref[:, 1] ** 2, ref[:, 0]) * sim.h_bar_tilde ** 2 / sim.G
+    from resources.Classes.Wave_function_class import Wave_function
+    with redirect_stdout(io.StringIO()):
+        wf = Wave_function(sim, packet_type=PROFILE, means=[0] * 3, st_deviations=[0.5] * 3, momenta=[0] * 3, desired_soliton_mass=5.0e7)
+    assert abs(wf.soliton_mass / mass - 1) < 1e-12, (wf.soliton_mass, mass)
+
+
 def main():
     failed = []
-    for check in (check_1, check_2, check_3, check_4, check_5, check_6, check_7):
+    for check in (check_1, check_2, check_3, check_4, check_5, check_6, check_7, check_8):
         try:
             check()
             print(f"{check.__name__}: ok")

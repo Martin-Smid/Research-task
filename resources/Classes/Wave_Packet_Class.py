@@ -72,9 +72,9 @@ class Packet():
     
     def compute_momentum_propagator(self):
         """Compute the kinetic propagator based on Fourier space components."""
-        # Use single-precision floats to save memory
+        # double precision: the phase p x / h_bar_tilde reaches tens of radians, single precision would add ~1e-7 per radian
         momenta = [
-            1j * np.array((momentum / self.h_bar_tilde) * grid , dtype=np.float32)
+            1j * np.array((momentum / self.h_bar_tilde) * grid , dtype=np.float64)
             for momentum, grid in zip(self.momenta, [cp.asnumpy(g) for g in self.grids])]
         summed_momenta = np.zeros_like(momenta[0])
         for momentum in momenta:
@@ -227,7 +227,7 @@ class Packet():
 
         if not data:
             raise ValueError(f"no data rows with at least 3 columns in '{file_path}'")
-        return np.array(data, dtype=np.float32)
+        return np.array(data, dtype=np.float64)
 
     # In _create_LHO_packet method
     def _create_LHO_packet(self):

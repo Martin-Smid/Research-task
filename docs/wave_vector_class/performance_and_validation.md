@@ -1,6 +1,6 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table; commit hash to be filled in after the commit); `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The example was run on 2026-11-25 from the project root with `venv/Scripts/python.exe` (about 8 s, one job; it creates no `simulation_*` folder).
 
@@ -22,7 +22,6 @@ import numpy as np
 from resources.Classes.Simulation_Class import Simulation_Class
 from resources.Classes.Wave_vector_class import Wave_vector_class
 
-warnings.filterwarnings("ignore", message="divide by zero", category=RuntimeWarning)   # interp1d: duplicated last r (float32)
 PROFILE = "resources/solitons/GroundState(1).dat"
 
 def quiet(f, *a, **k):
@@ -98,17 +97,17 @@ Result (**[run]**):
 | $\sum a_m^2$ (spin 2) | $0.9999999999999999$ |
 | $\max\lvert\psi_m-a_m e^{-i\varphi_m}\psi_0 f\rvert$, all components | $0$ |
 | blueprint mass $M_0$ against `desired_soliton_mass` $=5\times10^7$ | $5.000055\times10^7$, $+1.1\times10^{-5}$ |
-| $\sum_m M_m/M_0-1$; $M_m/(a_m^2M_0)-1$ for each $m$ | $-1.3\times10^{-8}$; $-1.3\times10^{-8}$ for each of the five |
-| $\max\lvert\rho-\lvert\psi_0\rvert^2\rvert/\max\rho$ | $1.3\times10^{-8}$ |
+| $\sum_m M_m/M_0-1$; $M_m/(a_m^2M_0)-1$ for each $m$ | $2\times10^{-16}$; below $5\times10^{-16}$ for each of the five |
+| $\max\lvert\rho-\lvert\psi_0\rvert^2\rvert/\max\rho$ | $8.7\times10^{-17}$ |
 | default path, same seed / other seed identical | `True` / `False` |
 | default path, `np.random.seed(11)` twice: identical; `random_seed` | `True`; `None` |
 | `independent_fields`, same seed / other seed identical | `True` / `False` |
-| `independent_fields`: $M_m/(a_m^2M_0)$ | $0.99999998$ for all three |
+| `independent_fields`: $M_m/(a_m^2M_0)$ | 1 to $2\times10^{-16}$ for all three |
 | `independent_fields`: component correlation / $N^{-3/2}$ | 0.0060 / 0.0055 |
 | wave functions after `add_wave_vector` of spins [0], [1], [1,1], [0,1], [1,1,1] | 1, 3, 3, 4, 3; one seed entry per added vector |
 | after `cleanup_wave_vector` | `wave_vector` is `[]`; `wave_blueprint`, `polarization_bases`, coefficients and phases are `None` (reading `polarization_bases` does not rebuild it); `spin` and `random_seed` stay |
 
-The $10^{-8}$ deviations come from the single-precision momentum factor $f$ (its modulus is not exactly 1); without momentum they are zero to the rounding of the sums. The example tests the bookkeeping of the class (components, amplitudes, masses, seeds, counts) and the orthonormality; it checks the initialization and the algebra of the representation, not the evolution (the tests below check invariance under unitary mixing and the reduction to the scalar field within the implemented model), the statistics of the random fields, or a `power_spectrum`.
+The deviations are at the rounding level of the sums ($f$ is double precision). The example tests the bookkeeping of the class (components, amplitudes, masses, seeds, counts) and the orthonormality; it checks the initialization and the algebra of the representation, not the evolution (the tests below check invariance under unitary mixing and the reduction to the scalar field within the implemented model), the statistics of the random fields, or a `power_spectrum`.
 
 (wv-tests)=
 ## Tests
@@ -138,7 +137,7 @@ Not covered by a test: coefficient and phase validation (`ValueError` branches),
 | `dim` 1 (N = 64) and `dim` 2 (N = 64), $L=9.6$, spin 1, both modes, 8 steps with $h=5\times10^{-4}$ | runs; 3 wave functions; mass conserved to $2\times10^{-15}$; all values finite. The mass on the grid is $1.73\times10^7$ (1D) and $2.88\times10^7$ (2D), not $5\times10^7$ ([Soliton](wf-rescale)) |
 | spin 4 and 5, N = 32, 4 steps | 9 and 11 wave functions; mass conserved to $9\times10^{-16}$; finite |
 | `independent_fields=True` with `polarization_coefficients=[1,2,3]` and non-zero phases | mass fractions 0.071429, 0.285714, 0.642857 = $a_m^2/14$ to six digits |
-| `power_spectrum` $P=e^{-(k/k_0)^2}$, $k_0=3\cdot2\pi/L$, spin 1, N = 32 | mass $a_0^2M_0$ to $1.6\times10^{-8}$ relative; shell-averaged $\lvert g_k\rvert^2/P$ of shells 1 to 5 relative to shell 1: 1, 1.17, 1.20, 1.26, 1.15 (a single realization: the shells hold few modes, so this agrees with the spectrum only within the statistical scatter) |
+| `power_spectrum` $P=e^{-(k/k_0)^2}$, $k_0=3\cdot2\pi/L$, spin 1, N = 32 | mass $a_0^2M_0$ to $2\times10^{-16}$ relative; shell-averaged $\lvert g_k\rvert^2/P$ of shells 1 to 5 relative to shell 1: 1, 1.17, 1.20, 1.26, 1.15 (a single realization: the shells hold few modes, so this agrees with the spectrum only within the statistical scatter) |
 | `power_spectrum` returning negative values, or zero everywhere | `ValueError` ("must not be negative", "must be positive for at least one wave number") **[run]**; complex, non-finite and wrongly shaped spectra also raise `ValueError` **[test: `test_wave_vector_fixes.py`]** |
 | `random_seed=None` with `independent_fields=True` | works; the drawn seed is stored |
 | restart of a spin-1 run (checkpoint at step 10 of 20) | `resume` gives $\psi$ bitwise identical to the uninterrupted run |

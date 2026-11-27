@@ -1,13 +1,13 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772` plus uncommitted changes of `Wave_Packet_Class.py` and the new `tests/other/test_wave_packet_fixes.py` (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table), `tests/other/test_wave_packet_fixes.py` and the new `tests/other/test_lho_analytic.py` (commit hash to be filled in after the commit); `Schrodinger_eq_functions.py` is identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The example was run on 2026-11-25 from the project root with `venv/Scripts/python.exe` (about 7 s, one job; it creates no `simulation_*` folder).
 
 (wp-cost)=
 ## Cost
 
-`create_psi_0` for the Gaussian runs on the GPU and copies the result to the host; the profile file path is interpolated with `scipy` on the host (three grid copies with `cp.asnumpy`). The momentum factor is built on the host for every packet type, once per `Packet`, as a `complex64` grid ($8N^3$ bytes: 0.25 MiB at N = 32, 2 MiB at N = 64). Times were not measured separately; the constructor of a whole `Wave_function` is on [Wave function](wf-cost).
+`create_psi_0` for the Gaussian runs on the GPU and copies the result to the host; the profile file path is interpolated with `scipy` on the host (three grid copies with `cp.asnumpy`). The momentum factor is built on the host for every packet type, once per `Packet`, as a `complex128` grid ($16N^3$ bytes: 0.5 MiB at N = 32, 4 MiB at N = 64). Times were not measured separately; the constructor of a whole `Wave_function` is on [Wave function](wf-cost).
 
 (wp-example)=
 ## Example: Gaussian, momentum factor, LHO, profile table
@@ -21,7 +21,6 @@ import numpy as np, cupy as cp
 from resources.Classes.Simulation_Class import Simulation_Class
 from resources.Classes.Wave_Packet_Class import Packet
 
-warnings.filterwarnings("ignore", message="divide by zero", category=RuntimeWarning)   # interp1d: duplicated last r (float32)
 PROFILE = "resources/solitons/GroundState(1).dat"
 
 with redirect_stdout(io.StringIO()):
@@ -63,7 +62,7 @@ print("LHO: array module", type(lho).__module__, lho.dtype, "mass", float(np.sum
 # 4) profile file: table and the relation of the two soliton masses
 pf = packet(PROFILE)
 table = pf.read_ground_state_data(PROFILE)
-print("table:", table.dtype, table.shape, table[0], table[-1], "equal r after float32:", int((np.diff(table[:, 0]) == 0).sum()))
+print("table:", table.dtype, table.shape, table[0], table[-1], "equal r:", int((np.diff(table[:, 0]) == 0).sum()))
 print("compute_original_soliton_mass * hb^2/G =", hb**2 / sim.G * pf.compute_original_soliton_mass(PROFILE))
 ```
 
@@ -73,14 +72,28 @@ Result (**[run]**):
 |---|---|---|---|
 | Gaussian, $\sigma=(1,1.5,0.8)$, mass | 0.018706993 | 0.018706992 | $4.8\times10^{-8}$ relative |
 | Gaussian, centre $\mu=(1.2,-0.6,0)$ | maximum at (1.2, −0.6, 0.0) | $\mu$ | the maximum is on a grid point |
-| momentum $p=0.3$, phase step per cell | 0.0229510444 | $p\Delta x/\tilde\hbar=0.0229510450$ | $5\times10^{-10}$ absolute |
-| momentum factor, $p=0.2,\ 5,\ 50$ | dtype `complex64`; $\max\lvert f-f_{64}\rvert$ $2.9\times10^{-8}$, $2.4\times10^{-7}$, $1.8\times10^{-6}$ | `float64` formula | grows with the phase |
+| momentum $p=0.3$, phase step per cell | 0.02295104497 | $p\Delta x/\tilde\hbar=0.02295104497$ | $<10^{-16}$ absolute |
+| momentum factor, $p=0.2,\ 5,\ 50$ | dtype `complex128`; $\max\big\lvert\lvert f\rvert-1\big\rvert$ $2.2\times10^{-16}$, $2.2\times10^{-16}$, $1.1\times10^{-16}$ | 1 | rounding level, independent of the phase |
 | zero momenta | $f=1$ everywhere | 1 | exact |
 | LHO | NumPy `complex128` array, mass 1.0 | the Gaussian shape | modulus ratio constant to $7\times10^{-16}$ |
-| profile table | `float32`, shape (2049, 2), first row (0, 1), last row (11.8, 0), 1 pair of equal $r$ | file | |
-| $\tilde\hbar^2/G\cdot$`compute_original_soliton_mass` | $5.3090069\times10^{7}$ | $M_\mathrm{file}$ of `Wave_function`, $5.309007\times10^{7}$ (`float64`) | $\lesssim10^{-8}$ relative |
+| profile table | `float64`, shape (2049, 2), first row (0, 1), last row (11.8, 0), no pair of equal $r$ | file | |
+| $\tilde\hbar^2/G\cdot$`compute_original_soliton_mass` | $5.3090068344\times10^{7}$ | $M_\mathrm{file}$ of `Wave_function`, $5.3090068344\times10^{7}$ | $\lesssim10^{-15}$ relative |
 
-The example tests the formulas and the types of the four constructions and the single-precision momentum factor; it does not test the field built from a file beyond the table (see [Wave function](wf-rescale)), or non-periodic momenta. The Gaussian was also built for `dim` 1 and 2 (N = 64, $L=9.6$): masses 0.2820948 and 0.07957747 against the closed forms 0.2820948 and 0.07957747 **[run]**.
+The example tests the formulas and the types of the four constructions and the double-precision momentum factor; it does not test the field built from a file beyond the table (see [Wave function](wf-rescale)), or non-periodic momenta. The Gaussian was also built for `dim` 1 and 2 (N = 64, $L=9.6$): masses 0.2820948 and 0.07957747 against the closed forms 0.2820948 and 0.07957747 **[run]**.
+
+(wp-lho)=
+## LHO against the exact solutions of the solver
+
+The LHO packet is the initial state of an analytic test of the Schrödinger solver: 1D, `use_units=False` ($\tilde\hbar=1$, $m=1$), `use_gravity=False`, potential $V=\omega^2x^2/2$ as `static_potential`, $\omega=1$, box $L=24$, N = 128, one period $T=2\pi$, 8 snapshots. `Wave_vector_class(packet_type="LHO", ...)` makes the state (**[test: `tests/other/test_lho_analytic.py`]**, about 70 s; the first column is the order of the evolution, the second the step $h$):
+
+| State | Exact solution | Order, $h$ | Largest error |
+|---|---|---|---|
+| ground state ($\sigma=1/\sqrt\omega$, and $\sigma=0$, which takes $\omega$; the two states are bitwise equal) | $\lvert\psi\rvert^2$ constant, $\psi(t)=\psi(0)e^{-i\omega t/2}$ | 2, 0.004 / 0.002 | $2.1\times10^{-6}$ / $5.2\times10^{-7}$ (density and phase) |
+| displaced ($x_0=3$): coherent state | $\langle x\rangle=x_0\cos\omega t$; $\lvert\psi\rvert^2$ the Gaussian shifted by $x_0\cos\omega t$ | 2, 0.004 / 0.002 | $9.4\times10^{-6}$ / $2.4\times10^{-6}$ ($\langle x\rangle$); $8.2\times10^{-6}$ / $2.1\times10^{-6}$ (density, relative to its maximum) |
+| squeezed ($\sigma=0.6$) | $\langle x^2\rangle=\tfrac{\sigma^2}{2}\cos^2\omega t+\tfrac{1}{2\sigma^2\omega^2}\sin^2\omega t$ | 2, 0.004 / 0.002 | $4.2\times10^{-6}$ / $1.1\times10^{-6}$ (relative to the larger value) |
+| displaced | as above | 4, 0.004 | $2\times10^{-12}$ |
+
+The error of the second-order evolution falls by a factor 4 when $h$ is halved (ratio between 3.5 and 4.5 in all four quantities), the mass is 1 to $10^{-12}$. The test checks the solver (kinetic and static propagators, the kick-drift sequence) and the LHO initial state together; it does not test gravity, a time-dependent potential, or more than one dimension.
 
 (wp-tests)=
 ## Tests
@@ -89,18 +102,18 @@ The example tests the formulas and the types of the four constructions and the s
 
 | Test | Covers |
 |---|---|
-| `tests/other/test_wave_packet_fixes.py` | the LHO packet as a NumPy array of mass 1 with the shape of the Gaussian, `Wave_vector_class(packet_type="LHO")` constructed and evolved for 3 steps; NumPy and empty `means`/`st_deviations`; `grids`; default and wrong `momenta`; Gaussian `st_deviations` zero, negative, NaN, infinite; the profile reader (no data row, bad number with line number, missing file, `pathlib.Path`, unsorted/single-row/tab-separated files, the plain `float32` table); the Gaussian mass in dim 1, 2, 3 |
+| `tests/other/test_lho_analytic.py` | the LHO packet and the solver against the exact solutions of the harmonic oscillator (above) |
+| `tests/other/test_wave_packet_fixes.py` | the LHO packet as a NumPy array of mass 1 with the shape of the Gaussian, `Wave_vector_class(packet_type="LHO")` constructed and evolved for 3 steps; NumPy and empty `means`/`st_deviations`; `grids`; default and wrong `momenta`; Gaussian `st_deviations` zero, negative, NaN, infinite; the profile reader (no data row, bad number with line number, missing file, `pathlib.Path`, unsorted/single-row/tab-separated files, the plain `float64` table, no `interp1d` warning, the profile mass equal to the `float64` trapezoidal rule); the Gaussian mass in dim 1, 2, 3 |
 | `tests/other/test_wave_function_fixes.py` | `Wave_function` input checks (`means`, `st_deviations` through the packet creator; `momenta`), the profile construction used by the soliton scaling |
 | `tests/other/test_sim_class_inputs.py` | a Gaussian field on the CuPy grids: shape, finite, non-zero |
 | `tests/spin/test_spin_independent_fields.py`, `tests/other/test_wave_vector_fixes.py` | `momentum_propagator`: equal to 1 for zero momentum, applied exactly once, used by the components |
 
-Not covered by a test: the `complex64` precision of the momentum factor, the phase of a Gaussian with momentum, `compute_original_soliton_mass`.
+Not covered by a test: the phase of a Gaussian with momentum beyond the momentum factor itself, `compute_original_soliton_mass`.
 
 (wp-unverified)=
 ## Not verified
 
 - A packet with `momenta` whose wavenumber is not a multiple of $2\pi/L$ (the factor is not periodic in the box; no run looked at the effect in a simulation).
-- The effect of the `float32` momentum factor on an evolved state for large phases (only the factor itself was compared with `float64`).
 - Relative profile paths from another working directory.
 - Profile files other than `GroundState(1).dat` and the `Modo*.dat` files, in particular files with Windows line endings or a header with other comment markers.
 - `lin_harmonic_oscillator` for quantum numbers other than 0 (the function takes them from a list that is always zero).

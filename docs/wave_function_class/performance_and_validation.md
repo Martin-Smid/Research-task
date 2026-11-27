@@ -1,6 +1,6 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table; commit hash to be filled in after the commit); `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The example was run on 2026-11-25 from the project root with `venv/Scripts/python.exe` (about 7 s, one job; it creates no `simulation_*` folder).
 
@@ -36,7 +36,6 @@ from resources.Classes.Simulation_Class import Simulation_Class
 from resources.Classes.Wave_function_class import Wave_function
 from resources.Classes.Diagnostics_Class import Diagnostics
 
-warnings.filterwarnings("ignore", message="divide by zero", category=RuntimeWarning)   # interp1d: duplicated last r (float32)
 PROFILE = "resources/solitons/GroundState(1).dat"
 
 def quiet(f, *a, **k):
@@ -75,16 +74,16 @@ Result (**[run]**; relative error = |computed − exact| / |exact|):
 
 | Case | Quantity | Computed | Exact | Relative error |
 |---|---|---|---|---|
-| Gaussian, $\sigma=1$, $p=\tilde\hbar k$, $k=2\pi\cdot2/L$ | mass $M$ | $2.2448390\times10^{-2}$ | $2.2448390\times10^{-2}$ | $2.3\times10^{-8}$ |
-| | $U_\mathrm{quantum}$ | 1.035587 | 1.035587 | $1.8\times10^{-8}$ |
-| | $K_\mathrm{flow}$ | 0.2957417 | 0.2957417 | $3.3\times10^{-8}$ |
-| profile, N = 32, $L=19.2$, $M_\mathrm{des}=5\times10^7$ | grid mass | $5.000055\times10^{7}$ | $5\times10^{7}$ | $1.1\times10^{-5}$ |
-| profile, N = 32, $L=19.2$, $M_\mathrm{des}=10^8$ | grid mass | $1.037299\times10^{8}$ | $10^{8}$ | $3.7\times10^{-2}$ |
-| profile, N = 64, $L=9.6$, $M_\mathrm{des}=5\times10^7$ | grid mass | $5.000012\times10^{7}$ | $5\times10^{7}$ | $2.4\times10^{-6}$ |
-| profile, N = 64, $L=9.6$, $M_\mathrm{des}=10^8$ | grid mass | $1.000004\times10^{8}$ | $10^{8}$ | $4.1\times10^{-6}$ |
-| all four | $\lambda$ against $M_\mathrm{des}/M_\mathrm{file}$ with the `float64` $M_\mathrm{file}$ | 0.941796 and 1.883592 | 0.941796 and 1.883591 | $\lesssim10^{-6}$ (the stored $\lambda$ is `float32`) |
+| Gaussian, $\sigma=1$, $p=\tilde\hbar k$, $k=2\pi\cdot2/L$ | mass $M$ | $2.2448390\times10^{-2}$ | $2.2448390\times10^{-2}$ | $7.4\times10^{-12}$ |
+| | $U_\mathrm{quantum}$ | 1.035587 | 1.035587 | $1.1\times10^{-10}$ |
+| | $K_\mathrm{flow}$ | 0.2957417 | 0.2957417 | $1.2\times10^{-10}$ |
+| profile, N = 32, $L=19.2$, $M_\mathrm{des}=5\times10^7$ | grid mass | $5.000054\times10^{7}$ | $5\times10^{7}$ | $1.1\times10^{-5}$ |
+| profile, N = 32, $L=19.2$, $M_\mathrm{des}=10^8$ | grid mass | $1.037298\times10^{8}$ | $10^{8}$ | $3.7\times10^{-2}$ |
+| profile, N = 64, $L=9.6$, $M_\mathrm{des}=5\times10^7$ | grid mass | $5.000011\times10^{7}$ | $5\times10^{7}$ | $2.3\times10^{-6}$ |
+| profile, N = 64, $L=9.6$, $M_\mathrm{des}=10^8$ | grid mass | $1.000004\times10^{8}$ | $10^{8}$ | $4.0\times10^{-6}$ |
+| all four | $\lambda$ against $M_\mathrm{des}/M_\mathrm{file}$ | 0.941796 and 1.883591 | 0.941796 and 1.883591 | rounding (both are `float64`) |
 
-The $10^{-8}$ level of the Gaussian rows is the single-precision momentum factor: its modulus is 1 to about $10^{-8}$, which changes $M$ and, through the same factor, the energies at that level. The Gaussian rows test the mass formula and the meaning of `momenta` and `st_deviations`; they do not test the profile path. The profile rows test
+The $10^{-10}$ level of the energy rows is the finite box and grid (the Gaussian is not a single Fourier mode); the mass row is at $10^{-11}$. The Gaussian rows test the mass formula and the meaning of `momenta` and `st_deviations`; they do not test the profile path. The profile rows test
 that the rescaling gives the requested mass when the grid resolves the core ($\Delta x$ against $r_{1/2}/\lambda$: 0.6 against 0.73 gives $10^{-5}$ for $5\times10^7$ and 0.6 against 0.37 gives 4 % for $10^8$); they say nothing about the density profile shape or about stationarity. The table of the radii is on [Soliton](wf-soliton-numbers).
 
 (wf-tests)=
@@ -119,7 +118,7 @@ The rescaled soliton changes slowly: $
 ho_\mathrm{max}$ falls monotonically (7.6 % in 0.3 Gyr in the small box), the value does not depend on $h$ to four digits, and falls 3.3 times less in the larger box at the same cell size; the total mass changes by $3\times10^{-13}$. A profile multiplied by 1.15 (the setup of `test_particle_breathing_soliton.py`) grows to 3.5 times.
 So the profile stays within a few per cent for 0.15 Gyr in a box of 13 core radii; the drift is insensitive to the tested time-step refinement and decreases with the box size at fixed cell size, which suggests a finite-domain effect; its origin has not been established.
 
-Other profile files, N = 32, $L=19.2$, $M_\mathrm{des}=5\times10^7$ (**[run]**; deviation = grid mass / $M_\mathrm{des}$ − 1): `Modo-1e-77.dat` $\lambda=0.9503$, $+9.3\times10^{-6}$; `Modo-1e-80.dat` 0.9418, $+6.7\times10^{-6}$; `Modo1e-77.dat` 0.9334, $+4.9\times10^{-6}$; `ModoBH.dat` 2.676, $-0.228$ (this file starts at $r=10^{-6}$, so the interpolant is zero at the cell at $r=0$: $\psi$ at the centre cell is 0 while the maximum is 4061; the unresolved core adds to the deviation, the two contributions were not separated); no NaN in any of them. `Wave_function(packet_type="LHO")` constructs in 3D and has mass 1.0 on the grid; `Wave_vector_class(packet_type="LHO")` is constructed and evolves ([Wave packet tests](wp-tests)).
+Other profile files, N = 32, $L=19.2$, $M_\mathrm{des}=5\times10^7$ (**[run]**; deviation = grid mass / $M_\mathrm{des}$ − 1): `Modo-1e-77.dat` $\lambda=0.9503$, $+9.2\times10^{-6}$; `Modo-1e-80.dat` 0.9418, $+6.8\times10^{-6}$; `Modo1e-77.dat` 0.9334, $+5.0\times10^{-6}$; `ModoBH.dat` 2.676, $-0.228$ (this file starts at $r=10^{-6}$, so the interpolant is zero at the cell at $r=0$: $\psi$ at the centre cell is 0 while the maximum is 4061; the unresolved core adds to the deviation, the two contributions were not separated); no NaN in any of them. `Wave_function(packet_type="LHO")` constructs in 3D and has mass 1.0 on the grid; `Wave_vector_class(packet_type="LHO")` is constructed and evolves ([Wave packet tests](wp-tests)).
 
 A `Wave_vector_class` run of 20 steps (spin 1, profile file, N = 32, checkpoint at step 10) continued with `from_checkpoint` and `resume` ends with $\psi$ **bitwise identical** to the uninterrupted run, all three components; the restored objects have the same attributes as the originals.
 
@@ -129,4 +128,3 @@ A `Wave_vector_class` run of 20 steps (spin 1, profile file, N = 32, checkpoint 
 - Whether the profile is stationary in an infinite box and the cause of the small drift described under [Further runs](wf-runs); the profile files `*.bin` of `resources/solitons/` (N-body data, not read by `Wave_function`) were not opened.
 - `softcopy_psi` with a `multiplicity` other than 1 inside a run (only `calculate_density` was checked: density scales as $m^2$, 9 for $m=3$ **[run]**).
 - The accuracy of the constructor's radii at high resolution and for non-spherical states: they use grid distances, not interpolated ones.
-- Precision: the profile is read and interpolated in `float32`, the factor `scaling_lambda` is `float32`; reading the file in `float64` instead (monkeypatched, N = 32, $5\times10^7$) changes $\psi$ by at most $8.8\times10^{-4}$ of a maximum 3280, i.e. $2.7\times10^{-7}$ relative **[run]**; it is not applied because it would change $\psi$ and the reference benchmark set.

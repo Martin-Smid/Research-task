@@ -3,14 +3,14 @@
 
 This page describes how `Wave_function` reads a soliton profile from a file, rescales it to a requested mass, and computes the mass and radius numbers it stores. Names of the methods are those of `resources/Classes/Wave_function_class.py`.
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table; commit hash to be filled in after the commit); `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 (wf-profile-file)=
 ## The profile file
 
-`Packet.read_ground_state_data` reads a plain text file: lines starting with `#` are skipped, every other line is split on whitespace, and a line with at least three columns gives one row $(r,\ \phi)$ (the third column, $U$, is not used; lines with fewer columns are skipped without a message). The values are held as **`float32`**.
+`Packet.read_ground_state_data` reads a plain text file: lines starting with `#` are skipped, every other line is split on whitespace, and a line with at least three columns gives one row $(r,\ \phi)$ (the third column, $U$, is not used; lines with fewer columns are skipped without a message). The values are held as **`float64`**.
 `resources/solitons/GroundState(1).dat` has two comment lines (`#-4.756...  -2.453...` and `#r phi U`) and 2049 data lines: 2048 rows at equal spacing $0.005764533\ldots$ ($r=0$ to 11.8) and a last row at $r = 11.800000000001$, $\phi(0)=1$, $\phi(r_\mathrm{max})=0$ **[run]**. The values correspond to the dimensionless Schrödinger–Poisson system with $\tilde\hbar=G=1$ (this is how the code uses them: the conversion factor below is $1$ for `use_units=False`).
-After the cast to `float32` the last two $r$ values are equal, which makes `scipy.interpolate.interp1d` print a `RuntimeWarning: divide by zero` once per interpolation **[run]**; the interpolated values are finite (no NaN in $\psi$ **[run]**).
+The last two $r$ values differ ($11.8$ and $11.800000000001$); the interpolated values are finite (no NaN in $\psi$ **[run]**, **[test: `test_wave_packet_fixes.py`]**).
 
 A `packet_type` is treated as a file if `os.path.isfile` is true or the string ends in `.txt`, `.dat`, `.csv` or `.npy`; a missing file raises `FileNotFoundError` **[run]**. The reader understands only the text format above, whatever the extension.
 
@@ -25,9 +25,9 @@ $$
 M_\mathrm{file} = \int_0^{r_\mathrm{max}} 4\pi r^2\left(\frac{\tilde\hbar}{\sqrt G}\,\phi(r)\right)^2 dr ,
 $$
 
-evaluated with the trapezoidal rule (`numpy.trapz`) on the `float32` arrays, so it is a spherical (3D) mass whatever `simulation.dim` is. It is stored as `wf.soliton_mass`. For the default units ($m_s=2.5\times10^{-22}$ eV, kpc, Gyr, $M_\odot$) $M_\mathrm{file}=5.309006\times10^{7}\,M_\odot$ in `float32`, against $5.309007\times10^{7}$ from the same formula in `float64` (**[run]**).
+evaluated with the trapezoidal rule (`numpy.trapz`) on the `float64` arrays, so it is a spherical (3D) mass whatever `simulation.dim` is. It is stored as `wf.soliton_mass`. For the default units ($m_s=2.5\times10^{-22}$ eV, kpc, Gyr, $M_\odot$) $M_\mathrm{file}=5.3090068\times10^{7}\,M_\odot$ (**[run]**).
 
-**Scaling.** If $M_\mathrm{file}>0$, then $\lambda = M_\mathrm{des}/M_\mathrm{file}$ (stored as `wf.scaling_lambda`; a `float32` scalar) and the profile is replaced by
+**Scaling.** If $M_\mathrm{file}>0$, then $\lambda = M_\mathrm{des}/M_\mathrm{file}$ (stored as `wf.scaling_lambda`; a `float64` scalar) and the profile is replaced by
 
 $$
 \psi_\lambda(r)=\lambda^{2}\,\frac{\tilde\hbar}{\sqrt G}\,\phi(\lambda r),
@@ -43,8 +43,8 @@ A failing scaling raises `SolitonScalingError`: `desired_soliton_mass` not finit
 | 32 | 19.2 | 0.6 | $5\times10^{7}$ | 0.9418 | $+1.1\times10^{-5}$ |
 | 32 | 19.2 | 0.6 | $1\times10^{8}$ | 1.8836 | $+3.7\times10^{-2}$ |
 | 32 | 19.2 | 0.6 | $1\times10^{9}$ | 18.84 | $+3.7\times10^{2}$ (`soliton_mass_radius` is 0: half of the mass is in the first sorted cell) |
-| 64 | 9.6 | 0.15 | $5\times10^{7}$ | 0.9418 | $+2.4\times10^{-6}$ |
-| 64 | 9.6 | 0.15 | $1\times10^{8}$ | 1.8836 | $+4.1\times10^{-6}$ |
+| 64 | 9.6 | 0.15 | $5\times10^{7}$ | 0.9418 | $+2.3\times10^{-6}$ |
+| 64 | 9.6 | 0.15 | $1\times10^{8}$ | 1.8836 | $+4.0\times10^{-6}$ |
 | 64 | 9.6 | 0.15 | $2.5\times10^{7}$ | 0.4709 | $-8.4\times10^{-3}$ (wide soliton: file $r_{1/2}/\lambda=1.47$ against $L/2=4.8$) |
 
 For `dim` 1 and 2 the formula above is still the 3D spherical one: the mass on a 2D grid (N = 64, $L=9.6$, $M_\mathrm{des}=5\times10^7$) is 0.577 of $M_\mathrm{des}$ **[run]**. The constructor now gives a `UserWarning` for `dim != 3` ("desired_soliton_mass is not reached on the grid") **[test: `test_wave_function_fixes.py`]**; the numbers are unchanged.

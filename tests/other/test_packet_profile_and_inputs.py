@@ -5,8 +5,8 @@
     2) an invalid profile raises ValueError with the file name: duplicate r, negative r, NaN or infinite value, a single
        row; a negative phi is accepted; every file of resources/solitons/ passes,
     3) momenta or means that are NaN/infinite and h_bar_tilde that is 0, negative or NaN raise InitWaveParamsError
-       (tags "momenta", "means", "h_bar_tilde"); the LHO needs a finite positive dx and, only when a st_deviation is not
-       positive, a finite positive omega; the Gaussian is not affected by dx and omega,
+       (tags "momenta", "means", "h_bar_tilde"); the LHO needs one finite positive dx per dimension, finite st_deviations (0 or negative means "use omega")
+       and, only when a st_deviation is not positive, a finite positive omega; the Gaussian is not affected by dx and omega,
     4) the profile interpolation against an analytic profile phi(r) = exp(-r^2) tabulated on 4001 points up to r = 6: the
        field on the grid agrees with exp(-|x - mu|^2) within the linear-interpolation bound h^2 / 8 max|phi''|, and
        compute_original_soliton_mass gives (pi / 2)^(3/2),
@@ -105,8 +105,11 @@ def check_3(tmp):
     for bad in (0, -1.0, float("nan"), float("inf")):
         expect(InitWaveParamsError, lambda: make_packet(sim, h_bar_tilde=bad), "h_bar_tilde")
     # LHO: dx always, omega only when a st_deviation is not positive
-    for bad in ([0, 1, 1], [-1.0, 1, 1], [float("nan")] * 3, [float("inf")] * 3):
+    for bad in ([0, 1, 1], [-1.0, 1, 1], [float("nan")] * 3, [float("inf")] * 3, [], [1.0, 1.0], [1.0] * 4, 1.0):
         expect(InitWaveParamsError, lambda: make_packet(sim, "LHO", dx=bad).create_psi_0(), "dx")
+    for bad in (float("nan"), float("inf"), -float("inf")):    # not finite: an error for the LHO too (0 or negative means "use omega")
+        expect(InitWaveParamsError, lambda: make_packet(sim, "LHO", st_deviations=[1.0, bad, 1.0]).create_psi_0(), "st_deviations")
+    make_packet(sim, "LHO", st_deviations=[-1.0, 0.0, 1.0], omega=2.0).create_psi_0()        # finite non-positive values stay valid
     for bad in (0, -1.0, float("nan"), float("inf")):
         expect(InitWaveParamsError, lambda: make_packet(sim, "LHO", st_deviations=[0, 0, 0], omega=bad).create_psi_0(), "omega")
         expect(InitWaveParamsError, lambda: make_packet(sim, "LHO", st_deviations=[1.0, 0, 1.0], omega=bad).create_psi_0(), "omega")

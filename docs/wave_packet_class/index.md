@@ -34,7 +34,7 @@ See also: [Wave function](wf-class) (creator; [profile file and rescaling](wf-re
 | `packet_type` | `"gaussian"`, `"blank"`, `"LHO"`, or the path of a profile file ([types](wp-types)) |
 | `dim` | number of dimensions |
 | `grids` | list of `dim` coordinate arrays (CuPy, shape `(N,) * dim`); required: `None` or a list of another length raises `ValueError` ("Grids must be provided for each dimension.") **[test: `test_wave_packet_fixes`]** |
-| `dx` | list of cell sizes, used by the LHO normalization (must be finite and positive there) |
+| `dx` | list of `dim` cell sizes, used by the LHO normalization (one finite positive entry per dimension there) |
 | `h_bar_tilde` | $\tilde\hbar$ of the simulation, divides the momenta; finite and positive |
 | `means`, `st_deviations` | per-axis lists or NumPy arrays. `None` gives `[0] * dim` and `[0.1] * dim`; an empty list is kept and rejected by the length check. `means` must be finite. `st_deviations` is the standard deviation of the **amplitude** $e^{-(x-\mu)^2/2\sigma^2}$; the density $\lvert\psi\rvert^2\propto e^{-(x-\mu)^2/\sigma^2}$ has the standard deviation $\sigma/\sqrt2$ (Gaussian and LHO) **[run]** |
 | `momenta` | per-axis momenta, finite; `None` gives a new `[0] * dim`. A length other than `dim` raises `InitWaveParamsError` (tag `momenta`) **[test: `test_wave_packet_fixes`]** |
@@ -91,12 +91,12 @@ For zero momenta $f=1$ exactly (checked by `tests/spin/test_spin_independent_fie
 |---|---|
 | `momenta` or `means` with NaN or infinity | `InitWaveParamsError` (tag `momenta`, `means`), in the constructor |
 | `h_bar_tilde` zero, negative, NaN or infinite | `InitWaveParamsError` (tag `h_bar_tilde`), in the constructor |
-| `"LHO"` with `dx` not finite and positive | `InitWaveParamsError` (tag `dx`); `"gaussian"` and `"blank"` do not look at `dx` |
+| `"LHO"` with `dx` that has not one finite positive entry per dimension (empty, wrong length, zero, negative, NaN, infinite) | `InitWaveParamsError` (tag `dx`); `"gaussian"` and `"blank"` do not look at `dx` |
 | `"LHO"` with a non-positive `st_deviations` entry and `omega` not finite and positive | `InitWaveParamsError` (tag `omega`); `omega` is not checked when all `st_deviations` are positive, nor for the other types |
 | `grids` is `None` or has not `dim` entries | `ValueError` ("Grids must be provided for each dimension."), in the constructor |
 | `means`, `st_deviations` or `momenta` of a length other than `dim`, or an empty list | `InitWaveParamsError` (tag `means`, `st_deviations`, `momenta`; reported in this order), in the constructor and again in `create_psi_0` |
 | `means`, `st_deviations` as NumPy arrays | accepted, same field as the lists |
-| `st_deviations` zero, negative, NaN or infinite with `"gaussian"` | `InitWaveParamsError` (tag `st_deviations`); the other types do not check the value (`"LHO"`: not positive means "use `omega`") |
+| `st_deviations` zero, negative, NaN or infinite with `"gaussian"` | `InitWaveParamsError` (tag `st_deviations`); for `"LHO"` NaN or infinite entries raise the same error, while finite zero or negative entries mean "use `omega`"; `"blank"` and the profile file do not check the value |
 | unknown `packet_type` string | `IncorrectPacketTypeError` |
 | file (`str` with a profile extension, or `pathlib.Path`) that does not exist | `FileNotFoundError` |
 | a line of a profile file with a non-numeric value in the first two columns | `ValueError` with the file name and the line number |

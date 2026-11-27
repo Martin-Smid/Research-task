@@ -271,10 +271,13 @@ class Packet():
         """
         # Only this packet type uses dx (normalization) and, for a non-positive st_deviation, omega
         dx = np.asarray(self.dx, dtype=float)
-        if not np.all(np.isfinite(dx) & (dx > 0)):
-            raise InitWaveParamsError(message=f"LHO needs finite positive dx, got {self.dx}", tag="dx")
+        if dx.shape != (self.dim,) or not np.all(np.isfinite(dx) & (dx > 0)):
+            raise InitWaveParamsError(message=f"LHO needs one finite positive dx per dimension, got {self.dx}", tag="dx")
         st_deviations = np.asarray(self.st_deviations, dtype=float)
-        if np.any(~(st_deviations > 0)) and not (np.isfinite(self.omega) and self.omega > 0):
+        if not np.all(np.isfinite(st_deviations)):
+            raise InitWaveParamsError(message=f"LHO st_deviations must be finite, got {list(self.st_deviations)}",
+                                      tag="st_deviations")
+        if np.any(st_deviations <= 0) and not (np.isfinite(self.omega) and self.omega > 0):
             raise InitWaveParamsError(
                 message=f"LHO with a non-positive st_deviation needs finite positive omega, got {self.omega}",
                 tag="omega"

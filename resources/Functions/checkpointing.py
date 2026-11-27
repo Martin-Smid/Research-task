@@ -189,7 +189,7 @@ def _save_component(directory: Path, index: int, component: Any) -> dict[str, An
             "tcool": component.tcool,
             "e_floor": component.e_floor,
             "E_radiated": component.E_radiated,
-            "rho_ref": component.rho_ref,
+            "E_guard_injected": component.E_guard_injected,
         }
     elif component_type == "SinkNBody":
         _save_npz(
@@ -445,7 +445,7 @@ def _restore_component(
             component.tcool = metadata["tcool"]
             component.e_floor = float(metadata["e_floor"])
             component.E_radiated = float(metadata["E_radiated"])
-            component.rho_ref = float(metadata["rho_ref"])
+            component.E_guard_injected = float(metadata.get("E_guard_injected", 0.0))  # absent in older checkpoints
             component.rho = cp.asarray(arrays["rho"])
             component.vx = cp.asarray(arrays["vx"])
             component.vy = cp.asarray(arrays["vy"])

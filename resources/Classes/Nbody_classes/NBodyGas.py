@@ -9,7 +9,8 @@ def free_fall_estimate(mass, radius, G=None, steps_per_t_ff=100, print_summary=T
     the recommended time step h = t_ff / steps_per_t_ff, and a total_time covering collapse and rebound
     (1.3 t_ff). Times are in Gyr for G in kpc^3 / (Msun Gyr^2) (the default). The collapse reaches its
     densest point at ~1.05 t_ff in simulations. A step much larger than t_ff / 100 makes the gas need
-    many CFL substeps, and beyond max_substeps the run stops with a FloatingPointError."""
+    many CFL substeps, and beyond max_substeps the run stops with a FloatingPointError.
+    With use_units=False pass G=1 (otherwise G is the astropy value in kpc^3 / (Msun Gyr^2) and the times are wrong)."""
     if G is None:
         from astropy import constants
         G = constants.G.to("kpc3/(Msun Gyr2)").value
@@ -45,6 +46,7 @@ class NBodyGas:
     -------------
     The rest of the project expects attributes ``rho, vx, vy, vz, E`` and gravity
     forces as a 3-tuple (Fx,Fy,Fz). We keep vx/vy/vz for backward compatibility:
+
     - For dim < 3, missing components are kept as zero arrays.
     - For dim > 3, extra velocity components exist in ``self.vel`` but only the
       first three are exposed as vx/vy/vz (and only the first three can be kicked
@@ -82,6 +84,25 @@ class NBodyGas:
         self.name = name
         self.dim = int(simulation.dim)
 
+        if not (np.isfinite(gamma) and gamma > 1.0):
+            raise ValueError(f"gamma must be finite and > 1, got {gamma}")
+        if not (np.isfinite(cfl) and 0.0 < cfl <= 1.0):
+            raise ValueError(f"cfl must be in (0, 1], got {cfl}")
+        if not (np.isfinite(cs) and cs >= 0.0):
+            raise ValueError(f"cs must be finite and >= 0, got {cs}")
+        if tcool is not None and not (np.isfinite(tcool) and tcool > 0.0):
+            raise ValueError(f"tcool must be None or finite and > 0, got {tcool}")
+        if not (np.isfinite(rho_floor) and rho_floor > 0.0):
+            raise ValueError(f"rho_floor must be finite and > 0, got {rho_floor}")
+        if not (np.isfinite(e_floor) and e_floor >= 0.0):
+            raise ValueError(f"e_floor must be finite and >= 0, got {e_floor}")
+        if int(max_substeps) < 1:
+            raise ValueError(f"max_substeps must be >= 1, got {max_substeps}")
+        if rho is not None and total_mass is not None:
+            raise ValueError("Provide either rho or total_mass, not both")
+        if v is not None and any(c is not None for c in (vx, vy, vz)):
+            raise ValueError("Provide either v or vx/vy/vz, not both")
+
         N = int(simulation.N)
         shape = (N,) * self.dim
 
@@ -118,17 +139,19 @@ class NBodyGas:
             rho0 = float(total_mass) / box_volume
             self.rho = cp.full(shape, rho0, dtype=cp.float64)
         else:
-            self.rho = cp.asarray(rho, dtype=cp.float64)
+            self.rho = cp.array(rho, dtype=cp.float64, copy=True)  # copy: the gas must not alias the caller's array
             if self.rho.shape != shape:
                 raise ValueError(f"rho shape {self.rho.shape} != {shape}")
+        if not bool(cp.all(cp.isfinite(self.rho) & (self.rho > 0.0))):
+            raise ValueError("rho must be finite and > 0 everywhere")
 
         # -------------------------
         # Initialize velocities
         # -------------------------
         # Default named components (backward compatibility)
-        self.vx = cp.zeros(shape, dtype=cp.float64) if vx is None else cp.asarray(vx, dtype=cp.float64)
-        self.vy = cp.zeros(shape, dtype=cp.float64) if vy is None else cp.asarray(vy, dtype=cp.float64)
-        self.vz = cp.zeros(shape, dtype=cp.float64) if vz is None else cp.asarray(vz, dtype=cp.float64)
+        self.vx = cp.zeros(shape, dtype=cp.float64) if vx is None else cp.array(vx, dtype=cp.float64, copy=True)
+        self.vy = cp.zeros(shape, dtype=cp.float64) if vy is None else cp.array(vy, dtype=cp.float64, copy=True)
+        self.vz = cp.zeros(shape, dtype=cp.float64) if vz is None else cp.array(vz, dtype=cp.float64, copy=True)
 
         for arr_name in ("vx", "vy", "vz"):
             arr = getattr(self, arr_name)
@@ -145,7 +168,7 @@ class NBodyGas:
         if v is not None:
             if not isinstance(v, (list, tuple)) or len(v) != self.dim:
                 raise ValueError(f"`v` must be a list/tuple of length dim={self.dim}")
-            self.vel = [cp.asarray(v_i, dtype=cp.float64) for v_i in v]
+            self.vel = [cp.array(v_i, dtype=cp.float64, copy=True) for v_i in v]
             for i, v_i in enumerate(self.vel):
                 if v_i.shape != shape:
                     raise ValueError(f"v[{i}] shape {v_i.shape} != {shape}")
@@ -164,9 +187,6 @@ class NBodyGas:
         # If you want isothermal later, keep cs as a reference; for now use adiabatic E init
         e_int_init = (self.cs ** 2) / (self.gamma * (self.gamma - 1.0))
         self.E = self.rho * e_int_init + 0.5 * self.rho * v2
-
-        # Reference density (optional)
-        self.rho_ref = float(cp.mean(self.rho).get())
 
     # -------------------------------------------------------------------------
     # Public API used by Evolution / Simulation
@@ -199,7 +219,6 @@ class NBodyGas:
             Usually (Fx,Fy,Fz) from Evolution. If an array is provided, we interpret
             it as a potential Phi and compute forces by centered differences.
         """
-        # TODO: check this - drift already advances a complete Strang step.
         dt_window = dt
         if not np.isfinite(dt_window) or dt_window < 0:
             raise ValueError("Gas drift requires a finite, non-negative time step.")
@@ -300,7 +319,6 @@ class NBodyGas:
         work = 0.0
         for i in range(min(self.dim, len(a_list))):
             delta_v = a_list[i] * dt
-            # TODO: check this - gravity must change total energy with kinetic energy.
             axis_work = self.rho * (
                 self.vel[i] * delta_v + 0.5 * delta_v * delta_v
             )
@@ -350,7 +368,6 @@ class NBodyGas:
         # Dimensionally split update (Lie splitting). For many comparisons (esp. 1D) this is enough.
         self._face_work = None  # filled by _sweep_axis when self.phi_total is set
         for axis in range(self.dim):
-            # TODO: check this - each directional operator advances the full dt.
             rho, moms, E = self._sweep_axis(rho, moms, E, axis, dt, self.dx_list[axis])
             rho, moms, E = self._reset_emptied_cells(rho, moms, E)
 
@@ -569,7 +586,7 @@ class NBodyGas:
         return K, U
 
     def compute_rotation_curve(self, nbins=40, center=None, zmax=None, rmax=None,
-                               mass_weighted=True, axis=None, mass_fraction=0.5):
+                               axis=None, mass_fraction=0.5, mass_weighted=True):
         """Return a curve in the component's own frame; weights are masses by default."""
         from resources.Classes.Rotation_Curve_Class import RotationCurves
         rotation = RotationCurves(self.simulation)

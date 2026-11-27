@@ -14,6 +14,7 @@ for _d in sorted(Path(__file__).resolve().parent.iterdir()):
 
 from test_diagnostics_gas_internal_energy_once import main as test_diagnostics_gas_internal_energy_once
 from test_gas_adaptive_substeps import main as test_gas_adaptive_substeps
+from test_gas_constructor_inputs import main as test_gas_constructor_inputs
 from test_gas_free_fall_collapse import main as test_gas_free_fall_collapse
 from test_gas_gravity_energy import main as test_gas_gravity_energy
 from test_gas_gravity_work_conservation import main as test_gas_gravity_work_conservation
@@ -42,6 +43,7 @@ from test_self_int_default import main as test_self_int_default
 from test_output_root import main as test_output_root
 from test_checkpoint_snapshot_reuse import main as test_checkpoint_snapshot_reuse
 from test_sim_class_inputs import main as test_sim_class_inputs
+from test_sim_class_validation import main as test_sim_class_validation
 from test_sponge_energy import main as test_sponge_energy
 from test_static_potential_baryons import main as test_static_potential_baryons
 from test_checkpoint_switches import main as test_checkpoint_switches
@@ -63,6 +65,7 @@ def main():
         ("emptied cells keep no momentum", test_gas_vacuum_cell_velocity),
         ("vacuum hole between diverging flows", test_gas_vacuum_hole_between_flows),
         ("gas substeps follow the CFL estimate", test_gas_adaptive_substeps),
+        ("NBodyGas constructor: input copies, validation, isinstance, rotation-curve signature", test_gas_constructor_inputs),
         ("Sod shock tube vs exact solution", test_gas_sod_shock_tube),
         ("cold sphere free-fall collapse", test_gas_free_fall_collapse),
         ("Jeans instability vs linear theory", test_gas_jeans_instability),
@@ -87,6 +90,7 @@ def main():
         ("output_root, checkpoint, resume, new segment", test_output_root),
         ("checkpoint refers to the psi snapshot (no second copy)", test_checkpoint_snapshot_reuse),
         ("Simulation_Class inputs: errors, int params, num_steps, sponge default, CuPy grids, gaussian", test_sim_class_inputs),
+        ("Simulation_Class validation: positive parameters, boundaries, units, current_time", test_sim_class_validation),
         ("sponge energy is booked in E_diss (E_tot_cons holds, resume keeps it)", test_sponge_energy),
         ("static_potential acts on particles, sinks, gas and is stored in checkpoints", test_static_potential_baryons),
         ("class-level switches are stored in checkpoints", test_checkpoint_switches),

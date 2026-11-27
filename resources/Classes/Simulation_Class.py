@@ -129,6 +129,11 @@ class Simulation_Class:
             output_root (str): Folder that holds the simulation_<timestamp> output folders (default "resources/data");
                 stored in checkpoints, so from_checkpoint() and start_new_segment() keep it. Set it before initialize_simulation().
         """
+        if dim <= 0 or N <= 0:
+            raise ValueError("dim and N must be positive")
+        if not h > 0 or not total_time > 0:         # 'not >' also rejects NaN
+            raise ValueError("h and total_time must be positive")
+
         # Setup parameters
         self.output_root = output_root
         self.dim = dim
@@ -257,9 +262,8 @@ class Simulation_Class:
             # Set the string value (like "kpc")
             setattr(self, key, value)
 
-            # Create astropy unit objects
-            if hasattr(units, value):
-                setattr(self, f"{key}_unit", getattr(units, value))
+            # Create astropy unit objects (an unknown name raises ValueError here)
+            setattr(self, f"{key}_unit", units.Unit(value))
 
         # Mass of the particle
 
@@ -297,10 +301,6 @@ class Simulation_Class:
         grids = []
 
 
-        self.dx = [(b - a) / self.N for (a, b) in self.boundaries]
-        self.dV = np.prod(self.dx)
-        self.cell_volume = self.dV  # Add this line to fix the AttributeError
-
         for i, (a, b) in enumerate(self.boundaries):
             if not isinstance(a, (int, float)) or not isinstance(b, (int, float)):
                 raise BoundaryFormatError(
@@ -318,6 +318,10 @@ class Simulation_Class:
             grids.append(np.linspace(a, b, self.N, endpoint=False))
 
         # Generate multidimensional grids
+        self.dx = dx_values
+        self.dV = np.prod(dx_values)
+        self.cell_volume = self.dV
+
         # built with NumPy (same values as before), then moved to the GPU once
         mesh = [cp.asarray(g) for g in np.meshgrid(*grids, indexing="ij")]
         return dx_values, mesh
@@ -459,7 +463,7 @@ class Simulation_Class:
         self.accessible_times = self.evolution.scribe.accessible_times
         self.snapshot_directory = self.evolution.scribe.snapshot_directory
         self.current_step = self.num_steps
-        self.current_time = self.total_time
+        self.current_time = self.num_steps * self.h     # the real end time (total_time if it is a multiple of h)
         self._evolution_used = True     # a second evolve() builds a new Evolution_Class (the old one remembers its last checkpoint)
 
         return final_wave_functions
@@ -834,6 +838,7 @@ class Simulation_Class:
         ----------
         **cfg : dict
             Configuration parameters including:
+
             - density_threshold : float
             - consecutive_steps : int
             - check_interval : int
@@ -841,11 +846,13 @@ class Simulation_Class:
 
         Example
         -------
-         sim.enable_sink_particle_formation(
-            density_threshold=1e5,
-             consecutive_steps=5,
-             source='baryons'  # Only create sinks from baryonic particles
-         )
+        ::
+
+            sim.enable_sink_particle_formation(
+                density_threshold=1e5,
+                consecutive_steps=5,
+                source='baryons'  # Only create sinks from baryonic particles
+            )
         """
         self._validate_sink_config(cfg)
         if getattr(self, "_sink_cfg", None) is None:
@@ -908,8 +915,7 @@ class Simulation_Class:
 
     def _get_first_gas_system(self):
         for b in self.baryonic_matter:
-            # Evolution používá endswith("gas"); držím stejné pravidlo.
-            if b.__class__.__name__.lower().endswith("gas"):
+            if isinstance(b, NBodyGas):
                 return b
         return None
 

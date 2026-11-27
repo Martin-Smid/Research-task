@@ -4,7 +4,9 @@
        psi snapshots), not in every checkpoint, and writing a checkpoint does not call the user's function again. A checkpoint of the old
        layout (static_potential.npy inside the checkpoint folder, manifest key static_potential_file) still loads.
     2) SinkNBody.E_diss_uldm_total is stored with the component: after resume of a run with sink_accretion_uldm the booked energy continues
-       (E_diss and E_tot_cons of the resumed run end where the uninterrupted run ends)."""
+       (E_diss and E_tot_cons of the resumed run end where the uninterrupted run ends).
+    3) NBodyGas.E_guard_injected is stored with the component (a checkpoint of the old layout without it loads with 0.0, and a stale
+       rho_ref key is ignored)."""
 
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -22,6 +24,7 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
+from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
 from resources.Classes.Nbody_classes.Sink_N_Body import SinkNBody
 from resources.Classes.Simulation_Class import Simulation_Class
 from resources.Classes.Wave_vector_class import Wave_vector_class
@@ -115,11 +118,28 @@ def check_uldm_energy_after_resume(tmp):
         SinkNBody.uldm_cross_section_scale, SinkNBody.bondi_local = keep
 
 
+def check_gas_guard_energy(tmp):
+    sim = make(tmp, 2)
+    gas = NBodyGas(simulation=sim, rho=cp.ones((N,) * 3), cs=0.1, name="gas")
+    gas.E_guard_injected = 3.5e7
+    directory = Path(tmp) / "gas_component"
+    directory.mkdir()
+    data = checkpointing._save_component(directory, 0, gas)
+    restored = checkpointing._restore_component(sim, directory, data)
+    assert restored.E_guard_injected == 3.5e7, f"E_guard_injected lost in the checkpoint: {restored.E_guard_injected}"
+    del data["metadata"]["E_guard_injected"]                  # checkpoint written before the field existed
+    data["metadata"]["rho_ref"] = 1.0                         # and one that still carries the removed rho_ref
+    restored = checkpointing._restore_component(sim, directory, data)
+    assert restored.E_guard_injected == 0.0
+    print("PASS: NBodyGas.E_guard_injected survives a checkpoint (old checkpoints load with 0.0)")
+
+
 def main():
     tmp = tempfile.mkdtemp(prefix="checkpoint_extras_test_")
     try:
         check_static_potential_once(tmp)
         check_uldm_energy_after_resume(tmp)
+        check_gas_guard_energy(tmp)
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
 

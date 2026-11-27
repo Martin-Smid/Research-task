@@ -6,7 +6,7 @@ description or a profile file, the later state during the run, and a few numbers
 {py:class}`Wave_vector_class <resources.Classes.Wave_vector_class.Wave_vector_class>` ([Wave vector](../wave_vector_class/index.md)) builds one `Wave_function` as a blueprint and derives the $2s+1$ evolved components from it. This reference gives the constructor, the attributes,
 the methods, the profile scaling and the soliton formulas.
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `f032abe` plus uncommitted fixes: `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are changed against HEAD, `Wave_Packet_Class.py` is identical to it. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (N = 16 to 64, at most a few steps), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 | Page | Content |
 |---|---|
@@ -14,7 +14,7 @@ the methods, the profile scaling and the soliton formulas.
 | [Soliton profile and formulas](soliton.md) | the profile file, the rescaling to `desired_soliton_mass`, the mass and radius formulas |
 | [Performance and validation](performance_and_validation.md) | cost, a runnable checked example, tests, what is not verified |
 
-See also: [Wave vector](wv-class) (the usual creator), [Simulation](sim-add-wave-vector) (`add_wave_vector`, `initialize_simulation`), [Time evolution](ev-class) (who reads `psi` and calls `drift`), [Propagators](prop-kinetic) (the kinetic propagator that `drift` multiplies with), [Scribe](scr-run-config) (`run_config.json`).
+See also: [Wave packet](wp-class) (the helper that builds the initial `psi`), [Wave vector](wv-class) (the usual creator), [Simulation](sim-add-wave-vector) (`add_wave_vector`, `initialize_simulation`), [Time evolution](ev-class) (who reads `psi` and calls `drift`), [Propagators](prop-kinetic) (the kinetic propagator that `drift` multiplies with), [Scribe](scr-run-config) (`run_config.json`).
 
 (wf-creation)=
 ## Creation and ownership
@@ -33,10 +33,10 @@ afterwards. The evolution itself reads `wf.psi`, `wf.calculate_density()` and `w
 | Argument | Type, shape | Meaning |
 |---|---|---|
 | `simulation` | `Simulation_Class` | provides `dim`, `N`, `grids`, `dx`, `boundaries`, `h`, `total_time`, `num_steps`, `mass_s`, `h_bar_tilde`, `G`, `dV`, `use_units` |
-| `packet_type` | `str` | `"gaussian"`, `"blank"` or the path of a profile file (see [packet types](wf-packets)); `"LHO"` is accepted by the packet creator but see [Not verified](wf-unverified) |
-| `momenta` | list of `dim` numbers | momentum of the Gaussian packet per axis, in the simulation units of $\tilde\hbar\cdot k$ (the packet gets the phase $e^{\,i\,\mathbf p\cdot\mathbf x/\tilde\hbar}$). A list whose length is not `dim` raises `InitWaveParamsError` with the tag `"momenta"` (checked after the packet is created, so a wrong `means` or `st_deviations` is reported first) **[test: `test_wave_function_fixes.py`]**. `None` gives `[0]` |
+| `packet_type` | `str` | `"gaussian"`, `"blank"` or the path of a profile file (see [packet types](wf-packets)); `"LHO"` (ground state of the oscillator, unit mass, see [Wave packet](wp-types)) |
+| `momenta` | list of `dim` numbers | momentum of the Gaussian packet per axis, in the simulation units of $\tilde\hbar\cdot k$ (the packet gets the phase $e^{\,i\,\mathbf p\cdot\mathbf x/\tilde\hbar}$). A list whose length is not `dim` raises `InitWaveParamsError` with the tag `"momenta"` (checked when the packet creator is constructed, so it is reported before a wrong `means` or `st_deviations`) **[test: `test_wave_function_fixes.py`]**. `None` gives `[0]` |
 | `means` | list of `dim` numbers | centre of the packet or profile, length units of the run (kpc with the default units). A list of another length raises `InitWaveParamsError` **[run]** |
-| `st_deviations` | list of `dim` numbers | standard deviation $\sigma_d$ of the Gaussian per axis; validated (length `dim`) for every packet type, used only by `"gaussian"` |
+| `st_deviations` | list of `dim` numbers | standard deviation $\sigma_d$ of the Gaussian per axis; validated (length `dim`) for every packet type; used by `"gaussian"` (every entry must be finite and positive, else `InitWaveParamsError` with the tag `"st_deviations"`) and by `"LHO"` ([Wave packet](wp-types)) |
 | `omega` | number | oscillator frequency, used only by `"LHO"` |
 | `desired_soliton_mass` | number | target mass of a profile read from a file, in the mass unit of the run ($M_\odot$ by default). Stored for every packet type; used only when `packet_type` is a file **and** `simulation.use_units` is true |
 | `potential`, `gravity_potential`, `mass`, `**kwargs` | | accepted and not used: `potential` and `gravity_potential` are not read, `mass` is replaced by `simulation.mass_s` **[run]** (`wf.mass` equals `sim.mass_s` for `mass=77`), the extra keywords are ignored |
@@ -48,7 +48,7 @@ The defaults are `None`, replaced by `[0]` (`momenta`, `means`) and `[0.1]` (`st
 (wf-packets)=
 ## Packet types and the initial $\psi$
 
-The constructor calls `Packet.create_psi_0()` (`resources/Classes/Wave_Packet_Class.py`, the class `Packet`, created with the grids of the simulation) and keeps the result as `wf.psi`: a **NumPy `complex128` array of shape `(N,) * dim`** on the host (the `"LHO"` packet is the exception: it is a CuPy array, see [Not verified](wf-unverified)). It is moved to the GPU (`cp.asarray`)
+The constructor calls `Packet.create_psi_0()` (`resources/Classes/Wave_Packet_Class.py`, the class `Packet`, created with the grids of the simulation) and keeps the result as `wf.psi`: a **NumPy `complex128` array of shape `(N,) * dim`** on the host. It is moved to the GPU (`cp.asarray`)
 by `Simulation_Class.check_time_step_restriction` (when gravity is on) or by `Evolution_Class.evolve`, whichever comes first **[run]**; after that `wf.psi` is a CuPy array and `calculate_density()` works (with a NumPy `psi` it raises `TypeError` **[run]**).
 
 | `packet_type` | $\psi$ on the grid | Momentum |
@@ -82,7 +82,7 @@ The momentum factor $e^{\,i\,\mathbf p\cdot\mathbf x/\tilde\hbar}$ is computed i
 |---|---|---|
 | `calculate_density()` | `cp.abs(multiplicity * psi).astype(float64) ** 2`: CuPy `float64`, shape `(N,) * dim`, density $m^2\lvert\psi\rvert^2$ with the multiplicity $m$ | `Evolution_Class._compute_total_density`, once per wave function per call |
 | `drift(kinetic_propagator)` | `psi = ifftn(fftn(psi) * kinetic_propagator)`: **one forward and one inverse complex FFT** **[run]**, a new array is assigned to `psi`; returns `None` | `Evolution_Class._drift_all_wave_functions` (see [Time evolution](ev-loop)) |
-| `softcopy_psi(new_psi, multiplicity=1)` | a new `Wave_function` created with `__new__`: it shares the attribute objects of the original (grids, `means`, `st_deviations`, `packet_creator`, ...: references, not copies) and takes `new_psi` **without copying it**. The soliton numbers (`soliton_radius`, `soliton_mass_radius`, `soliton_dynamic_mass`, `soliton_mass`, `scaling_lambda`) are copied from the original, not recomputed for `new_psi`: on a component they describe the blueprint (for `soliton_dynamic_mass` this differs from the mass of the component by its amplitude factor) | `Wave_vector_class` (every component) |
+| `softcopy_psi(new_psi, multiplicity=1)` | a new `Wave_function` created with `__new__`: it shares the attribute objects of the original (grids, `means`, `st_deviations`, `packet_creator`, ...: references, not copies) and takes `new_psi` **without copying it**. The soliton numbers (`soliton_radius`, `soliton_mass_radius`, `soliton_dynamic_mass`, `soliton_mass`, `scaling_lambda`) are copied from the original, not recomputed for `new_psi`: on a component they describe the blueprint (for the default polarization path of `Wave_vector_class` the mass of a component is $a_m^2$ times that of the blueprint, up to the single-precision momentum factor, while `soliton_dynamic_mass` keeps the blueprint value; for `independent_fields` there is no such relation) | `Wave_vector_class` (every component) |
 | `calculate_soliton_mass()` (alias `calclulate_soliton_mass`) | $\sum\lvert\psi\rvert^2\,dV$ on the grid, without the `multiplicity` (`calculate_density` includes it as $m^2$) | not called by the library |
 | `calculate_soliton_mass_from_spherical_data()` | the mass of the profile file, formula in [Soliton](wf-rescale); a `UserWarning` for `dim != 3` (the formula is a 3D spherical integral, so `desired_soliton_mass` is not reached on the grid) | the constructor |
 | `calculate_soliton_radius()`, `calculate_soliton_mass_radius(mass_fraction=0.5)`, `calculate_dynamic_core_mass()` | formulas in [Soliton](wf-soliton-numbers) | the constructor |

@@ -1,6 +1,6 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `f032abe` plus uncommitted fixes: `Wave_vector_class.py`, `Wave_function_class.py` and `Errors.py` are changed against HEAD, `Wave_Packet_Class.py` is identical to it. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (N = 32 to 64, no time step), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The example was run on 2026-11-25 from the project root with `venv/Scripts/python.exe` (about 8 s, one job; it creates no `simulation_*` folder).
 

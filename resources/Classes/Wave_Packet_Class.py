@@ -1,19 +1,16 @@
-import numpy
-
 from resources.Functions.Schrodinger_eq_functions import *
 from resources.Errors.Errors import *
 import numpy as np
 import os
 from scipy.interpolate import interp1d
-import pandas as pd
 
 class Packet():
     """
-    A class for wave packet initialization. Inherits from Wave_function and handles
-    the creation of the initial wavefunction, based on the selected packet type.
+    A class for wave packet initialization. It is a helper of Wave_function (it does not inherit from it) and
+    creates the initial wavefunction, based on the selected packet type.
     """
 
-    def __init__(self, packet_type="gaussian",h_bar_tilde=1,dim =1, boundaries=None, potential=None, means=None, st_deviations=None, grids=None, dx=None, mass=1, omega=1,momenta = [0],
+    def __init__(self, packet_type="gaussian",h_bar_tilde=1,dim =1, boundaries=None, potential=None, means=None, st_deviations=None, grids=None, dx=None, mass=1, omega=1, momenta=None,
                  *args, **kwargs):
         """
         Initialize a Packet instance.
@@ -26,13 +23,19 @@ class Packet():
             dx (list[float]): List of grid spacings for each dimension.
             mass (float): Mass of the particle in the wave packet.
             omega (float): Frequency of the harmonic oscillator.
+            momenta (list): Momentum in each dimension; None gives [0] * dim.
+
+        Raises:
+            ValueError: If grids is None or does not have one grid per dimension.
+            InitWaveParamsError: If means, st_deviations or momenta do not have one entry per dimension
+                (checked in this order; tag "means", "st_deviations" or "momenta").
         """
 
         self.dim = dim  # Number of dimensions
-        self.momenta = momenta
+        self.momenta = [0] * self.dim if momenta is None else momenta
         self.packet_type = packet_type
-        self.means = means if means else [0] * self.dim
-        self.st_deviations = st_deviations if st_deviations else [0.1] * self.dim
+        self.means = [0] * self.dim if means is None else means
+        self.st_deviations = [0.1] * self.dim if st_deviations is None else st_deviations
         self.grids = grids  # Receive grids from parent class
         self.potential = potential  # Potential function
         self.dx = dx  # Receive dx from parent class
@@ -40,11 +43,30 @@ class Packet():
         self.h_bar_tilde = h_bar_tilde
 
         self.omega = omega
-        self.momentum_propagator = self.compute_momentum_propagator()
-
 
         if self.grids is None or len(self.grids) != self.dim:
             raise ValueError("Grids must be provided for each dimension.")
+        self._check_lengths()
+        self.momentum_propagator = self.compute_momentum_propagator()
+
+    def _check_lengths(self):
+        """Check that means, st_deviations and momenta have one entry per dimension (InitWaveParamsError)."""
+        if len(self.means) != self.dim:
+            raise InitWaveParamsError(
+                message=f"Expected {self.dim} means, but got {len(self.means)}",
+                tag="means"
+            )
+        if len(self.st_deviations) != self.dim:
+            raise InitWaveParamsError(
+                message=f"Expected {self.dim} standard deviations, but got {len(self.st_deviations)}",
+                tag="st_deviations"
+            )
+        if len(self.momenta) != self.dim:
+            raise InitWaveParamsError(
+                message=f"Expected {self.dim} momenta, but got {len(self.momenta)}",
+                tag="momenta"
+            )
+
     def return_blank(self):
         return np.zeros(self.grids[0].shape, dtype=np.complex128)
     
@@ -62,44 +84,47 @@ class Packet():
 
     def create_psi_0(self):
         """
-        Creates the normalized initial wavefunction (ψ₀), based on the specified packet type.
+        Creates the initial wavefunction (ψ₀), based on the specified packet type. Only the LHO packet has unit mass;
+        the Gaussian is not normalized (its mass is the product over d of 1 / (2 sqrt(pi) sigma_d)), the profile
+        file is rescaled by Wave_function.
 
         Raises:
-            InitWaveParamsError: If the initialization parameters do not match the number of dimensions.
+            InitWaveParamsError: If means, st_deviations or momenta do not match the number of dimensions, or a Gaussian
+                has a standard deviation that is not finite and positive.
+            FileNotFoundError: If packet_type is a profile file (or a pathlib.Path) that does not exist.
+            IncorrectPacketTypeError: If packet_type is not recognized.
         """
-        # Validation of means and standard deviations
-        if len(self.means) != self.dim:
-            raise InitWaveParamsError(
-                message=f"Expected {self.dim} means, but got {len(self.means)}",
-                tag="means"
-            )
-        if len(self.st_deviations) != self.dim:
-            raise InitWaveParamsError(
-                message=f"Expected {self.dim} standard deviations, but got {len(self.st_deviations)}",
-                tag="st_deviations"
-            )
+        # Validation of means, standard deviations and momenta (they may have been changed after the constructor)
+        self._check_lengths()
 
-        # Check if packet_type is a file path
-        is_file = os.path.isfile(self.packet_type) or self.packet_type.endswith(('.txt', '.dat', '.csv', '.npy'))
+        # Check if packet_type is a file path (a pathlib.Path is always a file)
+        packet_type = self.packet_type
+        if isinstance(packet_type, os.PathLike):
+            packet_type = os.fspath(packet_type)
+            is_file = True
+        else:
+            is_file = os.path.isfile(packet_type) or packet_type.endswith(('.txt', '.dat', '.csv', '.npy'))
 
         if is_file:
             # If `packet_type` is a path, treat it as a file
 
-            file_path = self.packet_type
+            file_path = packet_type
             if not os.path.exists(file_path):
                 raise FileNotFoundError(
                     f"Could not find the specified wave function file '{file_path}'. Raised from Wave_Packet_Class.py")
 
-            wave_packet = self._create_ground_state(file_path)
-
-            #wave_packet *= self.momentum_propagator
-
-            return wave_packet
+            return self._create_ground_state(file_path)
 
         # Start creating the wavefunction
-        if self.packet_type == "blank":
+        if packet_type == "blank":
             return self.return_blank()
-        elif self.packet_type == "gaussian":
+        elif packet_type == "gaussian":
+            st_deviations = np.asarray(self.st_deviations, dtype=float)
+            if not np.all(np.isfinite(st_deviations) & (st_deviations > 0)):
+                raise InitWaveParamsError(
+                    message=f"Gaussian st_deviations must be finite and positive, got {list(self.st_deviations)}",
+                    tag="st_deviations"
+                )
 
             wave_packet = self._create_gaussian_packet()
 
@@ -107,25 +132,21 @@ class Packet():
 
             return wave_packet
         
-        elif self.packet_type == "LHO":
-            wave_packet = self._create_LHO_packet()
-            #if isinstance(self.momentum_propagator, np.ndarray):
-            #    self.momentum_propagator = cp.asarray(self.momentum_propagator)
-            #wave_packet *= self.momentum_propagator
-
-            return wave_packet
+        elif packet_type == "LHO":
+            return self._create_LHO_packet()
         else:
             raise IncorrectPacketTypeError(
-                message=f"The packet type '{self.packet_type}' is not recognized.",
-                packet_type=self.packet_type
+                message=f"The packet type '{packet_type}' is not recognized.",
+                packet_type=packet_type
             )
 
     def _create_gaussian_packet(self):
         """
             Creates a Gaussian wave packet based on the provided means and standard deviations.
+            It is not normalized to unit mass: the mass is the product over d of 1 / (2 sqrt(pi) sigma_d).
 
             Returns:
-                    np.ndarray: The normalized Gaussian wavefunction.
+                    np.ndarray: The Gaussian wavefunction (NumPy, complex128), without the momentum factor.
             """
         means_arr = np.array(self.means)
         st_deviations_arr = np.array(self.st_deviations)
@@ -136,8 +157,6 @@ class Packet():
             psi_0 *= gaussian_packet(self.grids[i], means_arr[i], st_deviations_arr[i])
         psi_0 = cp.asnumpy(psi_0)  # the initial psi is a NumPy array (moved to the GPU in Evolution_Class.evolve)
 
-        dx_total = np.prod(np.array(self.dx))  # Total grid spacing in all dimensions
-        # psi_0 = normalize_wavefunction(psi_0, dx_total)
         return psi_0 + 0j
 
     def _create_ground_state(self, file_path):
@@ -186,32 +205,29 @@ class Packet():
         Returns:
             numpy.ndarray: The loaded wave function data as a numpy array.
         """
+        data = []
         try:
-            # Read all lines from the file
             with open(file_path, 'r') as f:
-                lines = f.readlines()
-
-            # Skip comment lines (starting with #)
-            data_lines = [line for line in lines if not line.strip().startswith('#')]
-
-            # Process each line to extract the values
-            data = []
-            for line in data_lines:
-                values = line.strip().split()
-                if len(values) >= 3:  # Ensure at least r, phi, and U values
-                    r = float(values[0])
-                    phi = float(values[1])
-                    # U is at index 2, but we don't need it
-                    data.append([r, phi])
-
-            return np.array(data, dtype=np.float32)
-
+                for line_number, line in enumerate(f, start=1):
+                    line = line.strip()
+                    if line.startswith('#'):  # comment line
+                        continue
+                    values = line.split()
+                    if len(values) >= 3:  # Ensure at least r, phi, and U values
+                        try:
+                            r = float(values[0])
+                            phi = float(values[1])
+                        except ValueError:
+                            raise ValueError(
+                                f"Invalid number in line {line_number} of file '{file_path}': '{line}'.") from None
+                        # U is at index 2, but we don't need it
+                        data.append([r, phi])
         except FileNotFoundError:
-            raise FileNotFoundError(f"File '{file_path}' not found.")
-        except ValueError:
-            raise ValueError(f"Invalid data format in file '{file_path}'.")
-        except Exception as e:
-            raise Exception(f"Error reading file '{file_path}': {str(e)}")
+            raise FileNotFoundError(f"File '{file_path}' not found.") from None
+
+        if not data:
+            raise ValueError(f"no data rows with at least 3 columns in '{file_path}'")
+        return np.array(data, dtype=np.float32)
 
     # In _create_LHO_packet method
     def _create_LHO_packet(self):
@@ -219,13 +235,10 @@ class Packet():
         Creates a wave packet for the linear harmonic oscillator (LHO).
 
         Returns:
-            np.ndarray: The normalized LHO wavefunction.
+            np.ndarray: The LHO ground state with unit mass (NumPy, complex128).
         """
-        # Pass self to lin_harmonic_oscillator
-        psi_0 = lin_harmonic_oscillator(self)
-
-        # Normalize the wavefunction over all dimensions
-        dx_total = np.prod(np.array(self.dx))
+        # Pass self to lin_harmonic_oscillator (it returns a CuPy array)
+        psi_0 = cp.asnumpy(lin_harmonic_oscillator(self))
         return psi_0 + 0j
 
     def compute_original_soliton_mass(self, file_path):

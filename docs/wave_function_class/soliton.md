@@ -3,7 +3,7 @@
 
 This page describes how `Wave_function` reads a soliton profile from a file, rescales it to a requested mass, and computes the mass and radius numbers it stores. Names of the methods are those of `resources/Classes/Wave_function_class.py`.
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `f032abe` plus the uncommitted fixes: `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are changed against HEAD; `Wave_Packet_Class.py` is identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook, **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 (wf-profile-file)=
 ## The profile file
@@ -60,7 +60,7 @@ Let $\rho_i=\lvert\psi_i\rvert^2$ on cell $i$, $r_i=\lvert\mathbf x_i-\boldsymbo
 | `soliton_mass_radius` | $r_k$ with $k$ the first sorted cell whose cumulative mass $dV\sum_{j\le k}\rho_j$ reaches `mass_fraction` (0.5; must be in $(0,1]$) of $dV\sum_i\rho_i$; `None` if that total is zero or not finite |
 | `soliton_dynamic_mass` | $dV\sum_{j<k}\rho_j$ with $k$ the first sorted cell with $\rho_k<10^{-3}\rho_{0}$, where $\rho_0$ is the density of the sorted-first cell (the cell nearest to `means`, not the maximum); the sum over all cells if no cell falls below the threshold |
 
-Both radii are grid distances in the units of the run (a cell centre, not an interpolated radius). $\psi$ on the grid is already rescaled, so they are **not** divided by `scaling_lambda` **[test: `test_wave_function_fixes.py`]**. (Checkpoints and `run_config.json` written before 2026-11-25 hold radii that were divided by $\lambda$ a second time.)
+Both radii are grid distances in the units of the run (a cell centre, not an interpolated radius). $\psi$ on the grid is already rescaled, so they are **not** divided by `scaling_lambda` **[test: `test_wave_function_fixes.py`]**. (Checkpoints written before commit `cf76772` hold radii that were divided by $\lambda$ a second time; `run_config.json` does not contain them.) The three numbers are evaluated cell by cell on $\lvert\psi\rvert^2$ without the `multiplicity`; there is no spherical averaging, so they describe a soliton only for a centred, approximately spherical field.
 
 Values for the profile file, $L=9.6$, N = 64 (**[run]**, `test_wave_function_fixes.py` checks the 5e7 and 1e8 rows; "file" is $r_{1/2}/\lambda$ with $r_{1/2}=0.690076$ the half-density radius of the file profile, $\phi=1/\sqrt2$, found by interpolation):
 

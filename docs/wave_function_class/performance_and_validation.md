@@ -1,6 +1,6 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `f032abe` plus uncommitted fixes: `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are changed against HEAD, `Wave_Packet_Class.py` is identical to it. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (N = 32 to 96; the examples take no time step), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The example was run on 2026-11-25 from the project root with `venv/Scripts/python.exe` (about 7 s, one job; it creates no `simulation_*` folder).
 
@@ -25,8 +25,8 @@ Measured on the RTX 3070 (**[run]**, one wave function, 3D, `drift` averaged ove
 (wf-example)=
 ## Example: Gaussian and soliton against closed forms
 
-Box $L=19.2$ kpc, N = 32, 3D, default units. The Gaussian of [packet types](wf-packets) has $\int\lvert\psi\rvert^2dV=M=(2\sqrt\pi\,\sigma)^{-3}$; with $\sqrt\rho=\psi$,
-$U_\mathrm{quantum}=\tfrac12\tilde\hbar^2\int\lvert\nabla\psi\rvert^2dV=\tfrac34\tilde\hbar^2M/\sigma^2$, and a packet with momentum $p$ along $x$ has $K_\mathrm{flow}=\tfrac12p^2M$ (the energies are those of [Diagnostics](diag-kinetic)). For the file profile the check is the mass on the grid against `desired_soliton_mass`.
+Box $L=19.2$ kpc, N = 32, 3D, default units. The Gaussian of [packet types](wf-packets) has $\int\lvert\psi\rvert^2dV=M=(2\sqrt\pi\,\sigma)^{-3}$; with $\sqrt\rho=\lvert\psi\rvert$,
+$U_\mathrm{quantum}=\tfrac12\tilde\hbar^2\int\lvert\nabla\lvert\psi\rvert\rvert^2dV=\tfrac34\tilde\hbar^2M/\sigma^2$, and a packet with momentum $p$ along $x$ has $K_\mathrm{flow}=\tfrac12p^2M$ (the energies are those of [Diagnostics](diag-kinetic)). For the file profile the check is the mass on the grid against `desired_soliton_mass`.
 
 ```python
 import io, warnings
@@ -119,14 +119,13 @@ The rescaled soliton changes slowly: $
 ho_\mathrm{max}$ falls monotonically (7.6 % in 0.3 Gyr in the small box), the value does not depend on $h$ to four digits, and falls 3.3 times less in the larger box at the same cell size; the total mass changes by $3\times10^{-13}$. A profile multiplied by 1.15 (the setup of `test_particle_breathing_soliton.py`) grows to 3.5 times.
 So the profile stays within a few per cent for 0.15 Gyr in a box of 13 core radii; the drift is insensitive to the tested time-step refinement and decreases with the box size at fixed cell size, which suggests a finite-domain effect; its origin has not been established.
 
-Other profile files, N = 32, $L=19.2$, $M_\mathrm{des}=5\times10^7$ (**[run]**; deviation = grid mass / $M_\mathrm{des}$ − 1): `Modo-1e-77.dat` $\lambda=0.9503$, $+9.3\times10^{-6}$; `Modo-1e-80.dat` 0.9418, $+6.7\times10^{-6}$; `Modo1e-77.dat` 0.9334, $+4.9\times10^{-6}$; `ModoBH.dat` 2.676, $-0.228$ (this file starts at $r=10^{-6}$, so the interpolant is zero at the cell at $r=0$: $\psi$ at the centre cell is 0 while the maximum is 4061; the unresolved core adds to the deviation, the two contributions were not separated); no NaN in any of them. `Wave_function(packet_type="LHO")` constructs in 3D and has mass 1.0 on the grid.
+Other profile files, N = 32, $L=19.2$, $M_\mathrm{des}=5\times10^7$ (**[run]**; deviation = grid mass / $M_\mathrm{des}$ − 1): `Modo-1e-77.dat` $\lambda=0.9503$, $+9.3\times10^{-6}$; `Modo-1e-80.dat` 0.9418, $+6.7\times10^{-6}$; `Modo1e-77.dat` 0.9334, $+4.9\times10^{-6}$; `ModoBH.dat` 2.676, $-0.228$ (this file starts at $r=10^{-6}$, so the interpolant is zero at the cell at $r=0$: $\psi$ at the centre cell is 0 while the maximum is 4061; the unresolved core adds to the deviation, the two contributions were not separated); no NaN in any of them. `Wave_function(packet_type="LHO")` constructs in 3D and has mass 1.0 on the grid; `Wave_vector_class(packet_type="LHO")` is constructed and evolves ([Wave packet tests](wp-tests)).
 
 A `Wave_vector_class` run of 20 steps (spin 1, profile file, N = 32, checkpoint at step 10) continued with `from_checkpoint` and `resume` ends with $\psi$ **bitwise identical** to the uninterrupted run, all three components; the restored objects have the same attributes as the originals.
 
 (wf-unverified)=
 ## Not verified
 
-- `packet_type="LHO"`: `_create_LHO_packet` returns a CuPy array (the Gaussian path converts to NumPy with `cp.asnumpy`, this one does not). `Wave_function(packet_type="LHO")` constructs **[run]**, but `Wave_vector_class` then multiplies this CuPy `psi` by the NumPy momentum factor and raises `TypeError: Unsupported type <class 'numpy.ndarray'>` **[run]**. The likely fix (not applied, it is in `Wave_Packet_Class.py`) is `cp.asnumpy` in `_create_LHO_packet`. No working LHO state was evolved and `omega` is not described beyond its role.
 - Whether the profile is stationary in an infinite box and the cause of the small drift described under [Further runs](wf-runs); the profile files `*.bin` of `resources/solitons/` (N-body data, not read by `Wave_function`) were not opened.
 - `softcopy_psi` with a `multiplicity` other than 1 inside a run (only `calculate_density` was checked: density scales as $m^2$, 9 for $m=3$ **[run]**).
 - The accuracy of the constructor's radii at high resolution and for non-spherical states: they use grid distances, not interpolated ones.

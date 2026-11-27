@@ -5,7 +5,7 @@
 $\psi_m$ ($m=-s,\dots,s$), each a {py:class}`Wave_function <resources.Classes.Wave_function_class.Wave_function>` ([Wave function](../wave_function_class/index.md)) that the solver propagates separately. `spin=0` is the ordinary scalar field (one component). It is the object that is passed to
 `Simulation_Class.add_wave_vector` ([Simulation](sim-add-wave-vector)). This reference gives the constructor, how the components are made from one profile, the spin basis, the random numbers and the life cycle.
 
-**Verified against:** branch `working_with_chat`, 2026-11-25, commit `f032abe` plus uncommitted fixes: `Wave_vector_class.py`, `Wave_function_class.py` and `Errors.py` are changed against HEAD, `Wave_Packet_Class.py` is identical to it. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (N = 32, no time step except where stated), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-25, commit `cf76772`; the files `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to that commit; `Wave_Packet_Class.py` has uncommitted changes (commit hash to be filled in after the commit). Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 | Page | Content |
 |---|---|
@@ -34,7 +34,7 @@ Spin is an integer: the class raises `TypeError` for `1.5`, `True` and `"1"` and
 ## Creation and life cycle
 
 1. `Wave_vector_class(spin=..., simulation=..., packet_type=..., ...)`: validates `spin`; creates **one** `Wave_function` from the remaining keywords (`wave_blueprint`, [packet types and rescaling](wf-packets)); draws or reads the polarization amplitudes and phases; creates the $2s+1$ components with `softcopy_psi` ([components](wv-components)). The result is the list `wave_vector` (ordered by $m$), a plain attribute.
-2. `sim.add_wave_vector(v)` ([Simulation](sim-add-wave-vector)) copies the list `v.wave_vector[:]` into `sim.wave_vectors[spin]`, or **adds** its components to the existing list of the same spin with `psi +=` in place; it records `{"spin", "seed"}` in `sim.wave_vector_seeds`.
+2. `sim.add_wave_vector(v)` ([Simulation](sim-add-wave-vector)) copies the list `v.wave_vector[:]` into `sim.wave_vectors[spin]`, or **adds** its components to the existing list of the same spin with `psi +=` in place; it records `{"spin", "seed"}` in `sim.wave_vector_seeds`. The list is copied, the component objects are shared: the in-place sum also changes the components of the first vector that was added.
 3. `sim.initialize_simulation()` ([Initialization](sim-initialize)) concatenates the lists by spin, in the order the spins were first added and by $m$ inside a spin, into `sim.wave_functions` and empties `sim.wave_vectors`. The position in this list is the index $i$ in the file names `wf_<i>_snapshot_...` **[run]**.
 4. `v.cleanup_wave_vector()` is optional: no library code calls it. It drops the vector's references to its components and blueprint, runs garbage collection and releases unused blocks of the default CuPy memory pool; objects that the simulation still references stay alive (see [below](wv-cleanup)).
 

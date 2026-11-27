@@ -1,6 +1,6 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table), `tests/other/test_wave_packet_fixes.py` and the new `tests/other/test_lho_analytic.py` (commit hash to be filled in after the commit); `Schrodinger_eq_functions.py` is identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `f40bc40`; `Wave_Packet_Class.py` and `Schrodinger_eq_functions.py` (the LHO function) are identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The example was run on 2026-11-25 from the project root with `venv/Scripts/python.exe` (about 7 s, one job; it creates no `simulation_*` folder).
 

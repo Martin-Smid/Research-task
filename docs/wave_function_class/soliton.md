@@ -3,7 +3,7 @@
 
 This page describes how `Wave_function` reads a soliton profile from a file, rescales it to a requested mass, and computes the mass and radius numbers it stores. Names of the methods are those of `resources/Classes/Wave_function_class.py`.
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table; commit hash to be filled in after the commit); `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `f40bc40`; the files `Wave_function_class.py`, `Wave_vector_class.py`, `Wave_Packet_Class.py` and `Errors.py` are identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 (wf-profile-file)=
 ## The profile file

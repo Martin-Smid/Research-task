@@ -4,7 +4,7 @@
 {py:class}`Packet <resources.Classes.Wave_Packet_Class.Packet>` (`resources/Classes/Wave_Packet_Class.py`) builds the initial field $\psi_0$ on the simulation grid from a packet description or a profile file, and the momentum factor that
 `Wave_vector_class` applies to the components. It is a helper of {py:class}`Wave_function <resources.Classes.Wave_function_class.Wave_function>` ([Wave function](../wave_function_class/index.md)): every `Wave_function` creates one `Packet` and keeps it as `packet_creator`. Users do not create it directly. It is a stand-alone class (it does not inherit from `Wave_function`).
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table), `tests/other/test_wave_packet_fixes.py` and the new `tests/other/test_lho_analytic.py` (commit hash to be filled in after the commit); `Schrodinger_eq_functions.py` is identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `f40bc40`; `Wave_Packet_Class.py` and `Schrodinger_eq_functions.py` (the LHO function) are identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 | Page | Content |
 |---|---|

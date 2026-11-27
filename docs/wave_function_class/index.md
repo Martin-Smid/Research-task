@@ -6,7 +6,7 @@ description or a profile file, the later state during the run, and a few numbers
 {py:class}`Wave_vector_class <resources.Classes.Wave_vector_class.Wave_vector_class>` ([Wave vector](../wave_vector_class/index.md)) builds one `Wave_function` as a blueprint and derives the $2s+1$ evolved components from it. This reference gives the constructor, the attributes,
 the methods, the profile scaling and the soliton formulas.
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `037ee4f` plus uncommitted changes of `Wave_Packet_Class.py` (complex128 momentum factor, float64 profile table; commit hash to be filled in after the commit); `Wave_function_class.py`, `Wave_vector_class.py` and `Errors.py` are identical to `037ee4f`. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `f40bc40`; the files `Wave_function_class.py`, `Wave_vector_class.py`, `Wave_Packet_Class.py` and `Errors.py` are identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 | Page | Content |
 |---|---|

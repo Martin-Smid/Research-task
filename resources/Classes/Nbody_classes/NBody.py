@@ -1,7 +1,7 @@
+import warnings
+
 import cupy as cp
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
-import cupyx.scipy.ndimage as ndimage
 
 
 class NBody:
@@ -21,13 +21,28 @@ class NBody:
         total_mass : float
             Total mass of all particles.
         """
+        if isinstance(N_particles, (bool, np.bool_)) or not isinstance(N_particles, (int, np.integer)) or N_particles < 1:
+            raise ValueError(f"N_particles must be a positive integer, got {N_particles!r}")
+        if isinstance(total_mass, (bool, np.bool_)) or not np.isscalar(total_mass) or not np.isfinite(total_mass) \
+                or total_mass <= 0:
+            raise ValueError(f"total_mass must be a finite positive number, got {total_mass!r}")
+        if getattr(simulation, "dim", None) != 3:
+            raise ValueError(f"NBody supports 3D simulations only, got dim = {getattr(simulation, 'dim', None)!r}")
+        sim_N = getattr(simulation, "N", None)
+        if isinstance(sim_N, (bool, np.bool_)) or not isinstance(sim_N, (int, np.integer)) or sim_N < 1:
+            raise ValueError(f"simulation.N must be a positive integer, got {sim_N!r}")
+        boundaries = getattr(simulation, "boundaries", None)
+        if boundaries is None or len(boundaries) != 3 or any(
+                len(b) != 2 or not np.isfinite(b[0]) or not np.isfinite(b[1]) or not b[1] > b[0] for b in boundaries):
+            raise ValueError(f"simulation.boundaries must be three finite (low, high) pairs with high > low, got {boundaries!r}")
+
         self.simulation = simulation
-        self.N = N_particles
-        self.m_particle = total_mass / N_particles
+        self.N = int(N_particles)
+        self.m_particle = total_mass / self.N
 
         # Particle data (N_particles, 3) - stored on GPU with CuPy
-        self.positions = cp.zeros((N_particles, 3), dtype=cp.float64)
-        self.velocities = cp.zeros((N_particles, 3), dtype=cp.float64)
+        self.positions = cp.zeros((self.N, 3), dtype=cp.float64)
+        self.velocities = cp.zeros((self.N, 3), dtype=cp.float64)
         self.name = "baryons"
         self._density_cache = None
         self._density_cache_valid = False
@@ -38,6 +53,34 @@ class NBody:
 
 
 
+    def _check_potential_grid(self, potential_grid):
+        """The potential must be an array of shape (N, N, N), the grid the indices of the interpolation refer to."""
+        expected = (self.simulation.N,) * 3
+        shape = getattr(potential_grid, "shape", None)
+        if shape is None or tuple(shape) != expected:
+            raise ValueError(f"potential grid must be an array of shape {expected}, got "
+                             f"{type(potential_grid).__name__} with shape {shape}")
+
+    def _check_force_grids(self, force_grids):
+        """Three force arrays Fx, Fy, Fz, each of shape (N, N, N). Without the check CuPy advanced indexing would silently
+        wrap indices that are out of range for a wrongly sized grid. Only shapes are inspected (no data transfer)."""
+        expected = (self.simulation.N,) * 3
+        if len(force_grids) != 3:
+            raise ValueError(f"force grids must be a tuple/list of exactly 3 arrays (Fx, Fy, Fz), got {len(force_grids)}")
+        for name, grid in zip("xyz", force_grids):
+            shape = getattr(grid, "shape", None)
+            if shape is None or tuple(shape) != expected:
+                raise ValueError(f"force grid F{name} must have shape {expected}, got {shape}")
+
+    def _warn_substep_cap(self, requested, window, cap):
+        """Rate-limited warning: the first time and then every 100th time the criteria ask for more than `cap` substeps."""
+        count = getattr(self, "_substep_cap_hits", 0)
+        self._substep_cap_hits = count + 1
+        if count % 100 == 0:
+            warnings.warn(f"{self.name}: the time-step criteria ask for {requested:.0f} substeps in a window of {window:g}, "
+                          f"limited to {cap}; the particles are advanced with a coarser step than requested "
+                          f"(occurrence {count + 1}, repeated warnings are suppressed).", RuntimeWarning, stacklevel=3)
+
     def interpolate_force_from_grid(self, potential_grid):
         """
         Compute forces from a potential grid via FFT, then interpolate them
@@ -45,6 +88,7 @@ class NBody:
         in the same coordinate convention as deposit_to_grid.
         """
         sim = self.simulation
+        self._check_potential_grid(potential_grid)
         Nx, Ny, Nz = potential_grid.shape
 
         (x_min, x_max) = sim.boundaries[0]
@@ -97,64 +141,75 @@ class NBody:
             width = high - low
             self.positions[:, dim] = ((self.positions[:, dim] - low) % width) + low
 
+        # The positions changed: a density deposited by the first force evaluation is stale now
+        self.invalidate_density_cache()
+
         # Half kick with NEW forces after drift
         forces = force_computer()
         self.velocities += forces * (dt / 2)
 
     def drift(self, dt, potential_grid, first_step=False, last_step=False):
         """
-        Update baryonic particle positions/velocities with substeps.
-        Uses DKD (Drift-Kick-Drift) scheme with single force evaluation per substep.
+        Advance the particles over the window dt (a Python scalar or a 0-d CuPy array, may be negative) with DKD
+        (Drift-Kick-Drift) substeps and one force evaluation per substep. The force is frozen on the grid for the whole window.
+
+        potential_grid: tuple/list (Fx, Fy, Fz) of force grids of shape (N, N, N), or a potential array of shape (N, N, N).
+        The number of substeps follows from the velocity and acceleration criteria evaluated once at the start of the window
+        (state dependent, so it is not exactly time reversible), at most 50 (a RuntimeWarning is issued, rate limited,
+        when more are requested). Non-finite dt, velocities or accelerations at the start of the window raise;
+        values that turn non-finite inside the window are caught at the start of the next one (no reduction per substep).
         """
-        # TODO: check this - drift already advances a complete DKD step.
-        total_dt_window = dt
+        dt = float(dt)
+        if not np.isfinite(dt):
+            raise ValueError(f"drift: dt must be finite, got {dt}")
+        window = abs(dt)
         self.invalidate_density_cache()
 
-        if isinstance(potential_grid, (tuple, list)) and len(potential_grid) == 3:
+        if isinstance(potential_grid, (tuple, list)):
+            self._check_force_grids(potential_grid)
             Fx_grid, Fy_grid, Fz_grid = potential_grid
 
             def force_computer():
                 return self._interpolate_force_trilinear(Fx_grid, Fy_grid, Fz_grid)
         else:
+            self._check_potential_grid(potential_grid)
+
             def force_computer():
                 return self.interpolate_force_from_grid(potential_grid)
 
-        # --- 3. velocity-based criterion ---
-        v_sq = cp.sum(self.velocities ** 2, axis=1)
-        v_max = float(cp.sqrt(cp.max(v_sq)))
+        # nothing to do: no time elapses, or the component is empty (e.g. all particles were accreted by sinks)
+        if dt == 0.0 or self.positions.shape[0] == 0:
+            return
 
-        if v_max < 1e-10:
-            v_max = 1e-10
+        dx = np.asarray(self.simulation.dx, dtype=np.float64)
+        if dx.shape != (3,) or not np.all(np.isfinite(dx)) or np.any(dx <= 0.0):
+            raise ValueError(f"drift: invalid grid spacing {self.simulation.dx}")
+        min_dx = float(dx.min())
 
-        min_dx = min(self.simulation.dx)
-        f_v = 0.25
-        dt_vel = f_v * (min_dx / v_max)
+        # --- velocity-based criterion ---
+        v_max = float(cp.sqrt(cp.max(cp.sum(self.velocities ** 2, axis=1))))
+        if not np.isfinite(v_max):
+            raise FloatingPointError(f"drift ({self.name}): non-finite particle velocity at the start of the window")
+        v_max = max(v_max, 1e-10)
+        dt_vel = 0.25 * (min_dx / v_max)
 
-        # --- 4. acceleration-based criterion ---
+        # --- acceleration-based criterion ---
         forces = force_computer()
-        a_sq = cp.sum(forces ** 2, axis=1)
-        a_max = float(cp.sqrt(cp.max(a_sq)))
-
-        # **FIX: Ensure a_max produces valid dt_acc (no NaN)**
-        if not np.isfinite(a_max) or a_max < 1e-15:
-            # Very weak acceleration → use a large dt (close to total_dt_window)
-            dt_acc = total_dt_window
+        a_max = float(cp.sqrt(cp.max(cp.sum(forces ** 2, axis=1))))
+        if not np.isfinite(a_max):
+            raise FloatingPointError(f"drift ({self.name}): non-finite particle acceleration at the start of the window")
+        if a_max < 1e-15:
+            dt_acc = window                                    # very weak acceleration: it does not limit the step
         else:
-            f_a = 0.20
-            dt_acc_candidate = float(f_a * cp.sqrt(min_dx / a_max))
-            
-            # Ensure dt_acc is finite and positive
-            if not np.isfinite(dt_acc_candidate) or dt_acc_candidate <= 0:
-                dt_acc = total_dt_window
-            else:
-                dt_acc = dt_acc_candidate
+            dt_acc = 0.20 * np.sqrt(min_dx / a_max)
 
-        # --- 5. determine substeps ---
-        n_vel = int(np.ceil(total_dt_window / dt_vel))
-        n_acc = int(np.ceil(total_dt_window / dt_acc))
-        num_substeps = max(n_vel, n_acc)
-        num_substeps = max(1, min(num_substeps, 50))
-        dt_sub = total_dt_window / num_substeps
+        # --- number of substeps (positive window, signed dt_sub) ---
+        max_substeps = 50
+        requested = max(np.ceil(window / dt_vel), np.ceil(window / dt_acc))
+        if requested > max_substeps:
+            self._warn_substep_cap(requested, window, max_substeps)
+        num_substeps = max(1, int(min(requested, max_substeps)))
+        dt_sub = dt / num_substeps
 
         # --- 6. DKD substep loop: ONLY ONE FORCE EVALUATION PER SUBSTEP ---
         for step_i in range(num_substeps):
@@ -184,54 +239,11 @@ class NBody:
                 width = high - low
                 self.positions[:, dim] = ((self.positions[:, dim] - low) % width) + low
 
-    def _circular_speed_from_grid(self, potential_grid, center_xyz):
-        """Return v_circ at center_xyz from grid potential. (CPU/NumPy/SciPy due to complexity)"""
-        sim = self.simulation
-
-        # --- Transfer to CPU for NumPy/SciPy operations ---
-        x = cp.asnumpy(sim.grids[0][:, 0, 0])
-        y = cp.asnumpy(sim.grids[1][0, :, 0])
-        z = cp.asnumpy(sim.grids[2][0, 0, :])
-
-        Phi = cp.asnumpy(potential_grid)
-
-        dx = float(x[1] - x[0])
-        dy = float(y[1] - y[0])
-        dz = float(z[1] - z[0])
-
-        # NumPy FFT operations
-        kx = 2 * np.pi * np.fft.fftfreq(Phi.shape[0], d=dx)
-        ky = 2 * np.pi * np.fft.fftfreq(Phi.shape[1], d=dy)
-        kz = 2 * np.pi * np.fft.fftfreq(Phi.shape[2], d=dz)
-        Phi_k = np.fft.fftn(Phi)
-        dphidx = np.fft.ifftn(1j * kx[:, None, None] * Phi_k).real
-        dphidy = np.fft.ifftn(1j * ky[None, :, None] * Phi_k).real
-        dphidz = np.fft.ifftn(1j * kz[None, None, :] * Phi_k).real
-
-        cx, cy, cz = center_xyz
-        ix = np.argmin(np.abs(x - cx))
-        iy = np.argmin(np.abs(y - cy))
-        iz = np.argmin(np.abs(z - cz))
-
-        xc = 0.5 * (sim.boundaries[0][0] + sim.boundaries[0][1])
-        yc = 0.5 * (sim.boundaries[1][0] + sim.boundaries[1][1])
-        zc = 0.5 * (sim.boundaries[2][0] + sim.boundaries[2][1])
-        rx, ry, rz = cx - xc, cy - yc, cz - zc
-        r = np.sqrt(rx * rx + ry * ry + rz * rz)
-        if r == 0.0:
-            return 0.0
-
-        ux, uy, uz = rx / r, ry / r, rz / r
-        dphidr = dphidx[ix, iy, iz] * ux + dphidy[ix, iy, iz] * uy + dphidz[ix, iy, iz] * uz
-        return np.sqrt(abs(r * dphidr))
-
-
-
     def deposit_to_grid(self):
         """Deposit with atomic operations via cupyx.scatter_add"""
         import cupyx
 
-        # TODO: check this - reuse CIC density until particle positions change.
+        # reuse the CIC density until the particle positions change (users of the cache must invalidate it)
         if self._density_cache_valid and self._density_cache is not None:
             return self._density_cache
 

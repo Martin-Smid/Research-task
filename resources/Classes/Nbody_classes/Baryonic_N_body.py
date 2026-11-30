@@ -1,20 +1,59 @@
-import cupy as cp
-import numpy as np
-from scipy.interpolate import RegularGridInterpolator
-import cupyx.scipy.ndimage as ndimage
-from resources.Classes.Nbody_classes.NBody import NBody
 import os
+
 import cupy as cp
 import numpy as np
-from scipy.interpolate import RegularGridInterpolator
-import cupyx.scipy.ndimage as ndimage
 from resources.Classes.Nbody_classes.NBody import NBody
+
+
+def _vec3(name, value):
+    """Finite three-component vector as a float64 NumPy array, otherwise ValueError."""
+    if isinstance(value, cp.ndarray):
+        value = cp.asnumpy(value)
+    try:
+        arr = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be three finite numbers, got {value!r}") from None
+    if arr.shape != (3,) or not np.all(np.isfinite(arr)):
+        raise ValueError(f"{name} must be three finite numbers, got {value!r}")
+    return arr
+
+
+def _number(name, value, positive=False, non_negative=False):
+    """Finite scalar as a Python float (optionally > 0 or >= 0), otherwise ValueError."""
+    if isinstance(value, cp.ndarray):
+        value = cp.asnumpy(value)
+    try:
+        arr = np.asarray(value, dtype=np.float64)
+    except (TypeError, ValueError):
+        raise ValueError(f"{name} must be a finite number, got {value!r}") from None
+    if arr.ndim != 0 or not np.isfinite(arr):
+        raise ValueError(f"{name} must be a finite scalar, got {value!r}")
+    x = float(arr)
+    if positive and not x > 0.0:
+        raise ValueError(f"{name} must be positive, got {x}")
+    if non_negative and x < 0.0:
+        raise ValueError(f"{name} must be non-negative, got {x}")
+    return x
+
+
+def _unit_axis(axis):
+    """Normalised rotation axis (default z); a zero, non-finite or non-3-component axis raises ValueError."""
+    if axis is None:
+        axis = (0.0, 0.0, 1.0)
+    axis = _vec3("rotation_axis", axis)
+    norm = float(np.linalg.norm(axis))
+    if not norm > 0.0:
+        raise ValueError("rotation_axis must be non-zero")
+    return axis / norm
 
 
 class Baryons(NBody):
     """
     Baryonic N-body system: inherits generic NBody mechanics and adds
     profile-specific initialization (Hernquist, clumps, rings, disks, ...).
+
+    All particles have the same mass. The initial velocity distributions are prescriptions, not equilibrium
+    distribution functions.
     """
 
     def __init__(self, simulation, N_particles, total_mass,
@@ -30,8 +69,7 @@ class Baryons(NBody):
                  **kwargs):
         """
         Initialize N-body baryon particles. The core functionality uses CuPy
-        for GPU acceleration, with CPU transfer only for SciPy's
-        RegularGridInterpolator.
+        for GPU acceleration.
 
         Parameters
         ----------
@@ -42,15 +80,17 @@ class Baryons(NBody):
         total_mass : float
             Total mass of all particles
         init_profile : str
-            Profile type: "hernquist", "uniform", "cold_clump", "ring", "spherical_clump", "disk"
+            Profile type: "hernquist", "uniform", "cold_clump", "ring", "spherical_clump", "disk", "from_file"
         scale_radius : float
             Scale radius for Hernquist profile (default: 0.5)
         center : tuple of 3 floats, optional
             Center position for clump/ring profiles. If None, uses box center.
         velocity : tuple of 3 floats, optional
-            Velocity vector for particles. If None, uses zero or auto-computed.
+            Bulk velocity vector of the particles (default: zero). For the "ring" profile it is instead a SCALAR
+            tangential speed (default 0.0).
         momenta : tuple of 3 floats, optional
-            Momentum vector (alternative to velocity). Will be divided by particle mass.
+            Momentum vector (alternative to velocity). Divided by the particle mass exactly once, here. Not supported
+            by the "ring" profile, and cannot be combined with as_momenta=True of the "cold_clump" profile.
         radius : float, optional
             Radius for clump/ring profiles. For Hernquist, acts as truncation_radius if specified.
         truncation_radius : float, optional
@@ -60,9 +100,11 @@ class Baryons(NBody):
         pos_sigma : float, optional
             Position dispersion for clump profiles. If None, auto-computed.
         **kwargs : dict
-            Additional profile-specific parameters
+            Additional profile-specific parameters; any other keyword raises ValueError. cold_clump: "frac_main",
+            "as_momenta"; ring: "plane"; from_file: "file_path", "apply_center_offset", "dist_factor", "vel_factor";
+            the other profiles take none.
         """
-        # Initialize generic N-body state
+        # Initialize generic N-body state (validates N_particles, total_mass and the simulation)
         super().__init__(simulation, N_particles, total_mass)
 
         self.scale_radius = scale_radius
@@ -74,28 +116,38 @@ class Baryons(NBody):
                 0.5 * (self.simulation.boundaries[i][0] + self.simulation.boundaries[i][1])
                 for i in range(3)
             )
+        center = _vec3("center", center)
 
         # Handle velocity vs momenta
         if momenta is not None and velocity is not None:
             raise ValueError("Cannot specify both 'velocity' and 'momenta'. Choose one.")
 
-        if momenta is not None:
-            velocity = tuple(p / self.m_particle for p in momenta)
+        if init_profile == "ring":
+            # the ring takes a scalar tangential speed (None = 0.0): a momentum vector cannot be interpreted
+            if momenta is not None:
+                raise ValueError("init_profile='ring' does not support 'momenta'; pass a scalar tangential 'velocity'.")
+        else:
+            if momenta is not None:
+                velocity = _vec3("momenta", momenta) / self.m_particle      # the only momentum -> velocity conversion
+            # Default velocity is zero
+            velocity = (0.0, 0.0, 0.0) if velocity is None else _vec3("velocity", velocity)
 
-        # Default velocity to zero if not specified
-        if velocity is None:
-            velocity = (0.0, 0.0, 0.0)
+        allowed = {"cold_clump": {"frac_main", "as_momenta"}, "ring": {"plane"},
+                   "from_file": {"file_path", "apply_center_offset", "dist_factor", "vel_factor"}}
+        if init_profile in ("hernquist", "uniform", "cold_clump", "ring", "spherical_clump", "disk", "from_file"):
+            unknown = set(kwargs) - allowed.get(init_profile, set())
+            if unknown:
+                raise ValueError(f"Unknown keyword argument(s) {sorted(unknown)} for init_profile='{init_profile}' "
+                                 f"(accepted: {sorted(allowed.get(init_profile, set())) or 'none'})")
+
+        as_momenta = bool(kwargs.get('as_momenta', False))
+        if init_profile == "cold_clump" and as_momenta and momenta is not None:
+            raise ValueError("Ambiguous input: 'momenta' is already converted to a velocity, so it cannot be combined "
+                             "with as_momenta=True (which divides 'velocity' by the particle mass).")
 
         # Default radius for profiles that need it
         if radius is None:
             radius = self._get_default_radius(init_profile)
-
-        # Initialize velocities (small thermal for some profiles, zero otherwise)
-        if init_profile in ["hernquist", "uniform"] and momenta is None:
-            sigma = 0.1
-            self.velocities = cp.random.normal(0, sigma, size=(N_particles, 3))
-        else:
-            self.velocities = cp.zeros((N_particles, 3), dtype=cp.float64)
 
         # Route to appropriate initialization method
         if init_profile == "hernquist":
@@ -106,11 +158,10 @@ class Baryons(NBody):
             )
 
         elif init_profile == "uniform":
-            self.initialize_uniform()
+            self.initialize_uniform(velocity=velocity, vel_sigma=vel_sigma)
 
         elif init_profile == "cold_clump":
             frac_main = kwargs.get('frac_main', 0.9)
-            as_momenta = kwargs.get('as_momenta', False)
             self.initialize_cold_clump(
                 center=center,
                 velocity=velocity,
@@ -148,13 +199,6 @@ class Baryons(NBody):
         elif init_profile == "from_file":
             file_path = kwargs.get('file_path')
 
-            # Default center to the middle of the simulation box
-            if center is None:
-                center = tuple(
-                    0.5 * (self.simulation.boundaries[i][0] + self.simulation.boundaries[i][1])
-                    for i in range(3)
-                )
-
             # Check if user wants to offset (Default to True usually for external files)
             apply_center_offset = kwargs.get('apply_center_offset', True)
 
@@ -179,18 +223,34 @@ class Baryons(NBody):
     def _get_default_radius(self, init_profile):
         """Get default radius for each profile type."""
         defaults = {
-            "hernquist": 1.0,
             "ring": 0.05,
             "spherical_clump": 0.1,
             "disk": 0.1
         }
         return defaults.get(init_profile, 1.0)
 
+    def _rotation_velocity(self, rel_pos, specific_j, axis, eps=1e-10):
+        """
+        Rigid-sense rotation about `axis` for positions rel_pos (N, 3) relative to the centre:
+            r_perp = r - (r.n) n,    v = j (n x r_perp) / (R + eps)^2,    R = norm of r_perp,
+        i.e. the speed approaches j / R for R >> eps (circulation, not solid-body), and the prescribed specific angular
+        momentum j is recovered only approximately, as j R^2 / (R + eps)^2 about n.
+        eps = 1e-10 (length units) only regularises particles on the axis, which get v = 0 (their r_perp is 0);
+        it is not a physical softening (a particle at R ~ eps would get a huge speed).
+        """
+        n = cp.asarray(_unit_axis(axis))
+        r_perp = rel_pos - (rel_pos @ n)[:, None] * n[None, :]
+        R = cp.sqrt(cp.sum(r_perp ** 2, axis=1))
+        return specific_j * cp.cross(cp.broadcast_to(n, r_perp.shape), r_perp) / ((R + eps) ** 2)[:, None]
+
     def initialize_hernquist(self, center, velocity, vel_sigma=0.0, angular_momentum=None,
                              rotation_axis=None):
         """
         Sample particle positions from Hernquist profile (GPU: CuPy).
-        Optionally truncates at self.truncation_radius.
+        Optionally truncates at self.truncation_radius. Only the positions follow the Hernquist profile; the
+        velocities are a bulk velocity plus optional isotropic Gaussian noise and optional rotation, not a Hernquist
+        distribution function (the particles are not in equilibrium). An untruncated profile is cut by the periodic box
+        only through the wrapping done by the density/force routines.
 
         Parameters:
         -----------
@@ -201,18 +261,29 @@ class Baryons(NBody):
         vel_sigma : float
             Velocity dispersion to add random velocities.
         angular_momentum : float, optional
-            If provided, adds rotation to the profile.
+            SPECIFIC angular momentum j (length^2 / time, angular momentum per unit mass) about rotation_axis. If
+            provided, adds the velocity ``v = j (n x r_perp) / R**2`` with R the distance from the axis (speed j / R, see
+            _rotation_velocity).
         rotation_axis : tuple, optional
-            Axis of rotation (default: z-axis).
+            Axis of rotation n (any non-zero length, normalised here; default: z-axis).
         """
-        if self.truncation_radius is None:
+        center = _vec3("center", center)
+        velocity = _vec3("velocity", velocity)
+        vel_sigma = _number("vel_sigma", vel_sigma, non_negative=True)
+        a = _number("scale_radius", self.scale_radius, positive=True)
+        r_max = None if self.truncation_radius is None else _number("truncation_radius", self.truncation_radius,
+                                                                    positive=True)
+        if angular_momentum is not None:
+            angular_momentum = _number("angular_momentum", angular_momentum)
+            _unit_axis(rotation_axis)                                        # validate before anything is changed
+
+        self.invalidate_density_cache()
+
+        if r_max is None:
             # Standard Hernquist sampling (GPU)
             u = cp.random.uniform(0, 1, self.N)
-            r = self.scale_radius * cp.sqrt(u) / (1 - cp.sqrt(u))
+            r = a * cp.sqrt(u) / (1 - cp.sqrt(u))
         else:
-            r_max = self.truncation_radius
-            a = self.scale_radius
-
             # Maximum of cumulative mass at truncation
             M_trunc = r_max ** 2 / (r_max + a) ** 2
 
@@ -233,47 +304,41 @@ class Baryons(NBody):
         self.positions[:, 2] = r * cp.cos(theta)
 
         # Apply center offset (GPU)
-        self.positions[:, 0] += center[0]
-        self.positions[:, 1] += center[1]
-        self.positions[:, 2] += center[2]
+        self.positions += cp.asarray(center)
 
         # Set bulk velocity (GPU)
-        self.velocities[:, 0] = velocity[0]
-        self.velocities[:, 1] = velocity[1]
-        self.velocities[:, 2] = velocity[2]
+        self.velocities[:] = cp.asarray(velocity)
 
         # Add rotation if requested (GPU)
         if angular_momentum is not None:
-            if rotation_axis is None:
-                rotation_axis = (0.0, 0.0, 1.0)
-
-            # Normalize rotation axis (GPU)
-            axis = cp.array(rotation_axis)
-            axis = axis / cp.sqrt(cp.sum(axis ** 2))
-
-            # Get cylindrical radius from rotation axis (GPU)
-            rel_pos = self.positions - cp.array(center)
-            R_cyl = cp.sqrt(cp.sum(rel_pos[:, :2] ** 2, axis=1))  # xy-plane distance
-
-            # Circular velocity: v = L / R (GPU)
-            v_circ = angular_momentum / (R_cyl + 1e-10)  # avoid divide by zero
-
-            # Tangential direction (GPU)
-            v_tang_x = -rel_pos[:, 1] / (R_cyl + 1e-10) * v_circ
-            v_tang_y = rel_pos[:, 0] / (R_cyl + 1e-10) * v_circ
-
-            self.velocities[:, 0] += v_tang_x
-            self.velocities[:, 1] += v_tang_y
+            rel_pos = self.positions - cp.asarray(center)
+            self.velocities += self._rotation_velocity(rel_pos, angular_momentum, rotation_axis)
 
         # Add velocity dispersion if requested (GPU)
         if vel_sigma > 0:
             self.velocities += cp.random.normal(0, vel_sigma, (self.N, 3))
 
-    def initialize_uniform(self):
-        """Uniform random distribution in simulation box (GPU: CuPy)"""
+    def initialize_uniform(self, velocity=None, vel_sigma=0.0):
+        """
+        Uniform random distribution in simulation box (GPU: CuPy).
+
+        velocity : tuple, optional
+            Bulk velocity (default: zero).
+        vel_sigma : float
+            Isotropic Gaussian velocity dispersion (default: 0.0; there is no implicit dispersion).
+        """
+        velocity = _vec3("velocity", (0.0, 0.0, 0.0) if velocity is None else velocity)
+        vel_sigma = _number("vel_sigma", vel_sigma, non_negative=True)
+
+        self.invalidate_density_cache()
+
         for dim in range(3):
             low, high = self.simulation.boundaries[dim]
             self.positions[:, dim] = cp.random.uniform(low, high, self.N)
+
+        self.velocities[:] = cp.asarray(velocity, dtype=cp.float64)
+        if vel_sigma > 0:
+            self.velocities += cp.random.normal(0, vel_sigma, (self.N, 3))
 
     def initialize_cold_clump(self, center, velocity, frac_main=0.9, pos_sigma=None,
                               vel_sigma=0.0, as_momenta=False):
@@ -287,16 +352,29 @@ class Baryons(NBody):
         velocity : tuple
             (vx, vy, vz) bulk velocity (or momentum if as_momenta=True).
         frac_main : float
-            Fraction of particles in the main clump (rest are background).
+            Fraction of particles in the main clump (rest are background), in [0, 1]. The main clump keeps at least
+            one particle, so frac_main = 0 gives one main-clump particle.
         pos_sigma : float, optional
             Position dispersion. If None, auto-computed from grid spacing.
         vel_sigma : float
             Velocity dispersion.
         as_momenta : bool
-            If True, interpret velocity as momentum.
+            If True, interpret velocity as momentum (divided by the particle mass here). Do not pass momenta that were
+            already converted by the constructor (the constructor rejects that combination).
         """
+        center = _vec3("center", center)
+        velocity = _vec3("velocity", velocity)
+        frac_main = _number("frac_main", frac_main, non_negative=True)
+        if frac_main > 1.0:
+            raise ValueError(f"frac_main must be in [0, 1], got {frac_main}")
+        if pos_sigma is not None:
+            pos_sigma = _number("pos_sigma", pos_sigma, non_negative=True)
+        vel_sigma = _number("vel_sigma", vel_sigma, non_negative=True)
+
         sim = self.simulation
         N = self.N
+
+        self.invalidate_density_cache()
 
         # Grid metrics
         x_axis = sim.grids[0][:, 0, 0]
@@ -333,7 +411,7 @@ class Baryons(NBody):
         else:
             self.velocities[:] = bulk
 
-    def initialize_circular_ring(self, center, radius, plane="xy", velocity=None, vel_sigma=0.0):
+    def initialize_circular_ring(self, center, radius, plane="xy", velocity=0.0, vel_sigma=0.0):
         """
         Deterministic ring of N particles at fixed radius (GPU: CuPy).
 
@@ -345,15 +423,28 @@ class Baryons(NBody):
             Radius of the ring.
         plane : str
             Plane of the ring: 'xy', 'xz', or 'yz'.
-        velocity : float, tuple, or None
-            If None, compute circular velocity from potential.
-            If float, use as magnitude of circular velocity.
-            If tuple, interpret as bulk velocity vector.
+        velocity : float
+            SCALAR tangential speed of every particle (counter-clockwise in the axis order of the plane); default 0.0
+            (None is the same). A vector is rejected. There is no automatic circular speed: a ring with zero tangential
+            velocity is just a stationary initial configuration, not an equilibrium circular orbit.
         vel_sigma : float
-            Velocity dispersion.
+            Isotropic Gaussian velocity dispersion added to the tangential velocity.
         """
         N = self.N
-        sim = self.simulation
+
+        center = _vec3("center", center)
+        radius = _number("radius", radius, positive=True)
+        if plane not in ("xy", "xz", "yz"):
+            raise ValueError("plane must be 'xy', 'xz', or 'yz'")
+        if velocity is None:
+            velocity = 0.0
+        if np.ndim(velocity) != 0:
+            raise ValueError("ring 'velocity' must be a scalar tangential speed, got a vector/array "
+                             "(a bulk velocity or momentum vector is not supported for rings)")
+        speed = _number("velocity", velocity)
+        vel_sigma = _number("vel_sigma", vel_sigma, non_negative=True)
+
+        self.invalidate_density_cache()
 
         cen = cp.asarray(center, dtype=cp.float64)
         theta = cp.linspace(0, 2 * cp.pi, N, endpoint=False, dtype=cp.float64)
@@ -364,39 +455,16 @@ class Baryons(NBody):
         elif plane == "xz":
             ex = cp.stack((cp.cos(theta), cp.zeros_like(theta), cp.sin(theta)), axis=1)
             tang = cp.stack((-cp.sin(theta), cp.zeros_like(theta), cp.cos(theta)), axis=1)
-        elif plane == "yz":
+        else:  # "yz"
             ex = cp.stack((cp.zeros_like(theta), cp.cos(theta), cp.sin(theta)), axis=1)
             tang = cp.stack((cp.zeros_like(theta), -cp.sin(theta), cp.cos(theta)), axis=1)
-        else:
-            raise ValueError("plane must be 'xy', 'xz', or 'yz'")
 
         self.positions = cen[None, :] + radius * ex  # (GPU)
 
-        if velocity is None:
-            # Compute circular velocity from potential
-            total_density = cp.zeros_like(sim.grids[0], dtype=cp.float64)
-            V = sim.propagator.compute_gravity_potential(total_density)
-            if sim.static_potential is not None:
-                V = V + cp.real(sim.static_potential(sim))
-            v_c = self._circular_speed_from_grid(V, tuple(cp.asnumpy(cen)))
-            bulk_mag = cp.asarray(v_c, dtype=cp.float64)
-        else:
-            bulk_mag = cp.asarray(velocity, dtype=cp.float64)
-            if bulk_mag.ndim == 0:
-                bulk_mag = cp.full((N,), float(bulk_mag), dtype=cp.float64)
-
         # Velocity assignment (GPU)
+        self.velocities = speed * tang
         if vel_sigma > 0.0:
-            if bulk_mag.ndim == 0:
-                self.velocities = bulk_mag * tang + vel_sigma * cp.random.standard_normal((N, 3), dtype=cp.float64)
-            else:
-                self.velocities = bulk_mag[:, None] * tang + vel_sigma * cp.random.standard_normal((N, 3),
-                                                                                                   dtype=cp.float64)
-        else:
-            if bulk_mag.ndim == 0:
-                self.velocities = bulk_mag * tang
-            else:
-                self.velocities = bulk_mag[:, None] * tang
+            self.velocities = self.velocities + vel_sigma * cp.random.standard_normal((N, 3), dtype=cp.float64)
 
     def initialize_spherical_clump(self, center, radius, velocity, vel_sigma=0.0):
         """
@@ -413,8 +481,15 @@ class Baryons(NBody):
         vel_sigma : float
             Velocity dispersion (applied only in x,y directions).
         """
+        center = _vec3("center", center)
+        radius = _number("radius", radius, positive=True)
+        velocity = _vec3("velocity", velocity)
+        vel_sigma = _number("vel_sigma", vel_sigma, non_negative=True)
+
         sim = self.simulation
         N = self.N
+
+        self.invalidate_density_cache()
 
         cen = cp.asarray(center, dtype=cp.float64)
 
@@ -451,6 +526,14 @@ class Baryons(NBody):
         """
         Create an exponential disk with rotation (GPU: CuPy).
 
+        The surface density is Sigma(R) ~ exp(-R / Rd), so the radial probability density is
+        p(R) = R / Rd^2 exp(-R / Rd), i.e. R ~ Gamma(shape 2, scale Rd) (mean 2 Rd). The velocities are a flat
+        rotation curve that does NOT depend on the gravitational potential: the disk is not in dynamical equilibrium.
+
+        Units: circular_velocity and vel_sigma are in km/s and are multiplied by the fixed factor 1.0227
+        (1 km/s = 1.0227 kpc/Gyr). This is right only for a kpc / Gyr unit system; the factor is applied
+        regardless of the simulation's unit settings.
+
         Parameters:
         -----------
         center : tuple
@@ -458,7 +541,7 @@ class Baryons(NBody):
         velocity : tuple
             (vx, vy, vz) bulk velocity of the disk.
         radius : float
-            Scale radius of the exponential disk.
+            Scale radius Rd of the exponential disk (must be positive).
         height : float
             Scale height of the disk.
         circular_velocity : float
@@ -466,9 +549,17 @@ class Baryons(NBody):
         vel_sigma : float
             Vertical velocity dispersion in km/s.
         """
-        # Sample radial positions (exponential) (GPU)
-        u = cp.random.uniform(0, 1, self.N)
-        R = -radius * cp.log(1 - u)
+        center = _vec3("center", center)
+        velocity = _vec3("velocity", velocity)
+        radius = _number("radius", radius, positive=True)
+        height = _number("height", height, non_negative=True)
+        circular_velocity = _number("circular_velocity", circular_velocity)
+        vel_sigma = _number("vel_sigma", vel_sigma, non_negative=True)
+
+        self.invalidate_density_cache()
+
+        # Sample radial positions: Sigma ~ exp(-R/Rd)  <=>  R ~ Gamma(2, Rd) (GPU)
+        R = cp.random.gamma(shape=2.0, scale=radius, size=self.N)
 
         # Sample vertical positions (exponential) (GPU)
         z_sign = cp.random.choice([-1, 1], self.N)
@@ -491,7 +582,7 @@ class Baryons(NBody):
         self.velocities[:, 2] = 0.0
 
         # Add bulk COM velocity (GPU)
-        self.velocities += cp.array(velocity)
+        self.velocities += cp.asarray(velocity)
 
         # Small **vertical** dispersion (GPU)
         sigma = vel_sigma * 1.0227  # km/s → kpc/Gyr
@@ -499,58 +590,64 @@ class Baryons(NBody):
 
     def initialize_from_file(self, file_path, center, apply_center_offset=False, dist_factor=1.0, vel_factor=1.0):
         """
-        Load particle data from a binary file.
+        Load particle data from a binary file (float64: particle mass, then six blocks of n values
+        x, y, z, vx, vy, vz; the first self.N particles are used).
+
+        The positions are multiplied by dist_factor and the velocities by vel_factor (independently). No other unit
+        conversion is done: the numbers in the file are used as they are, in the units of the simulation. The particle
+        mass stored in the file replaces self.m_particle. The file is validated before the object is modified.
         """
         if not os.path.exists(file_path):
             raise FileNotFoundError(f"Binary file not found: {file_path}")
 
-        print(f"Loading N-body data from: {file_path}")
+        dist_factor = _number("dist_factor", dist_factor, positive=True)
+        vel_factor = _number("vel_factor", vel_factor)
+        if apply_center_offset:
+            center = _vec3("center", center)
 
+        if os.path.getsize(file_path) % np.dtype(np.float64).itemsize:
+            raise ValueError(f"{file_path}: size is not a multiple of 8 bytes (truncated float64 at the end)")
         raw_data = np.fromfile(file_path, dtype=np.float64)
+        if raw_data.size < 7 or (raw_data.size - 1) % 6 != 0:
+            raise ValueError(f"{file_path}: invalid layout, expected 1 + 6 n float64 values (mass, x, y, z, vx, vy, vz "
+                             f"blocks), got {raw_data.size} values")
 
-        # 1. Extract Particle Mass
-        self.m_particle = float(raw_data[0])
-        print(f"  -> Particle Mass: {self.m_particle} Msun/h")
+        # 1. Particle mass
+        mass = float(raw_data[0])
+        if not np.isfinite(mass) or mass <= 0.0:
+            raise ValueError(f"{file_path}: particle mass must be finite and positive, got {mass}")
 
-        # 2. Extract Data Arrays
+        # 2. Six blocks of n values, the first self.N of each
         data = raw_data[1:]
         N_in_file = data.size // 6
-
-        print(f"  -> Applying Distance Factor: {dist_factor}")
-
-        # Slice and Scale
-        x_cpu = data[:N_in_file] * dist_factor
-        y_cpu = data[N_in_file: 2 * N_in_file] * dist_factor
-        z_cpu = data[2 * N_in_file: 3 * N_in_file] * dist_factor
-
-        vx_cpu = data[3 * N_in_file: 4 * N_in_file] * dist_factor
-        vy_cpu = data[4 * N_in_file: 5 * N_in_file] * dist_factor
-        vz_cpu = data[5 * N_in_file:] * dist_factor
-
-        # 3. Handle Mismatch
         if N_in_file < self.N:
             raise ValueError(f"Simulation requires {self.N} particles, but file only contains {N_in_file}.")
 
-        indices = np.arange(self.N)
+        def block(k):
+            return data[k * N_in_file: k * N_in_file + self.N]
 
-        # Transfer to GPU
-        self.positions[:, 0] = cp.asarray(x_cpu[indices])
-        self.positions[:, 1] = cp.asarray(y_cpu[indices])
-        self.positions[:, 2] = cp.asarray(z_cpu[indices])
+        positions = np.stack([block(0), block(1), block(2)], axis=1) * dist_factor
+        velocities = np.stack([block(3), block(4), block(5)], axis=1) * vel_factor
+        if not (np.all(np.isfinite(positions)) and np.all(np.isfinite(velocities))):
+            raise ValueError(f"{file_path}: the particle data contain non-finite values")
 
-        self.velocities[:, 0] = cp.asarray(vx_cpu[indices])
-        self.velocities[:, 1] = cp.asarray(vy_cpu[indices])
-        self.velocities[:, 2] = cp.asarray(vz_cpu[indices])
+        # --- validated: from here on the object is modified ---
+        self.invalidate_density_cache()
+        print(f"Loading N-body data from: {file_path}")
+        print(f"  -> Particle Mass: {mass} (file units, no conversion applied)")
+        print(f"  -> Distance Factor: {dist_factor} (positions), Velocity Factor: {vel_factor} (velocities)")
+        self.m_particle = mass
 
-        # 4. Apply Center Offset
+        self.positions[:, :] = cp.asarray(positions)
+        self.velocities[:, :] = cp.asarray(velocities)
+
+        # 3. Apply Center Offset
         # This fixes the "Corners" bug by moving (0,0,0) to (Box/2, Box/2, Box/2)
         if apply_center_offset:
             print(f"  -> Shifting particles by center: {center}")
-            self.positions[:, 0] += center[0]
-            self.positions[:, 1] += center[1]
-            self.positions[:, 2] += center[2]
+            self.positions += cp.asarray(center)
 
-        # 5. Periodic Wrap (Safety check)
+        # 4. Periodic Wrap (Safety check)
         sim = self.simulation
         for dim in range(3):
             low, high = sim.boundaries[dim]

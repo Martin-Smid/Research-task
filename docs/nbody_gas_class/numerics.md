@@ -1,7 +1,7 @@
 (gas-numerics)=
 # Numerical scheme
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `bb227ab`; `NBodyGas.py` is identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `12d53aa`; `NBodyGas.py` is identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 This page describes what `NBodyGas.drift` computes. The class is on [Gas](gas-class), the checked results on [Performance and validation](performance_and_validation.md).
 

@@ -1,6 +1,6 @@
 # Performance and validation
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `bb227ab`; `NBodyGas.py` is identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `12d53aa`; `NBodyGas.py` is identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 The two examples were run on 2026-11-27 from the project root with `venv/Scripts/python.exe`, one job at a time (about 25 s for the first, 35 s for the second). The tests of this page were run once each on the same day (all `PASS`, times below).
 

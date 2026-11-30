@@ -3,7 +3,7 @@
 
 {py:class}`NBodyGas <resources.Classes.Nbody_classes.NBodyGas.NBodyGas>` (`resources/Classes/Nbody_classes/NBodyGas.py`) is the gaseous baryonic component: a compressible fluid on the uniform periodic grid of the simulation. Unlike the particle components it stores continuous density, velocity and energy fields (CuPy `float64` arrays), evolves the Euler equations with a dimensionally split finite-volume scheme, and couples to the gravitational potential sourced by all components (ψ, particles, gas, sinks). The thermodynamics is an ideal-gas equation of state with optional exponential cooling. The gas is a supporting component of the ULDM solver. The same file contains the planning helper `free_fall_estimate` ([below](gas-free-fall)).
 
-**Verified against:** branch `working_with_chat`, 2026-11-27, commit `bb227ab`; `NBodyGas.py` and `checkpointing.py` are identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
+**Verified against:** branch `working_with_chat`, 2026-11-27, commit `12d53aa`; `NBodyGas.py` and `checkpointing.py` are identical to that commit. Status markers: **[run]** confirmed by a short run on the RTX 3070 notebook (conditions stated at each result), **[test: `name`]** covered by the named test, **[unverified]** only read in the code.
 
 | Page | Content |
 |---|---|

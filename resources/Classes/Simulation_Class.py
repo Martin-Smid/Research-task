@@ -469,8 +469,9 @@ class Simulation_Class:
         return final_wave_functions
 
     @classmethod
-    def from_checkpoint(cls, path, static_potential=None, output_directory=None):
-        """Reconstruct a simulation from a versioned checkpoint."""
+    def from_checkpoint(cls, path, static_potential=None, output_directory=None, accept_legacy_uldm_model=False):
+        """Reconstruct a simulation from a versioned checkpoint. accept_legacy_uldm_model: see checkpointing.load_checkpoint
+        (an older checkpoint with the ULDM absorption on is rejected unless this is True; then the current model is used)."""
         from resources.Functions.checkpointing import load_checkpoint
 
         return load_checkpoint(
@@ -478,6 +479,7 @@ class Simulation_Class:
             path=path,
             static_potential=static_potential,
             output_directory=output_directory,
+            accept_legacy_uldm_model=accept_legacy_uldm_model,
         )
 
     def resume(self, until=None, save_every=None, diagnostics_every=None):
@@ -818,6 +820,12 @@ class Simulation_Class:
                 "Baryonic system was constructed with a different Simulation_Class "
                 "instance. Construct NBodyBaryons with this simulation first."
             )
+
+        # One SinkNBody per simulation: sink-sink gravity, the accretion channels and the energy diagnostics are defined within one
+        # system (several black holes are several sinks of ONE SinkNBody), so a second system would be silently incomplete
+        if isinstance(baryonic_system, SinkNBody) and any(isinstance(b, SinkNBody) for b in self.baryonic_matter):
+            raise ValueError("A simulation holds exactly one SinkNBody: put several black holes into one SinkNBody "
+                             "(N_sinks > 1, or SinkNBody.add_new_sink) instead of adding a second sink system.")
 
         # Append to list
         self.baryonic_matter.append(baryonic_system)

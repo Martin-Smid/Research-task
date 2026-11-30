@@ -1,4 +1,5 @@
-"""Benchmark: Boss & Bodenheimer (1979) collapse of a rotating, m = 2 perturbed isothermal cloud -> binary formation with sinks.
+"""REGRESSION test (not a quantitatively validated sink-formation benchmark): Boss & Bodenheimer (1979) collapse of a rotating, m = 2
+perturbed isothermal cloud -> binary formation with sinks. It checks that the code forms two sinks and conserves mass.
 
 Initial conditions (generated here, no external IC file)
     sphere R = 2139 AU, M = 1 Msun (mean density rho0), density perturbation rho = rho0 (1 + 0.5 cos 2 phi) inside the sphere
@@ -88,7 +89,11 @@ def main(n_grid=N_GRID, federrath=True, strict=True, keep_output=False, save_eve
     with contextlib.redirect_stdout(io.StringIO()):
         sim = Simulation_Class(dim=3, boundaries=[(-box, box)] * 3, N=n_grid, total_time=RUN_IN_T_FF * code(t_ff, u.Gyr), h=h,
                                order_of_evolution=2, use_gravity=True, use_units=True, use_sponge=False, self_int=False,
-                               sink_formation=dict(source="gas", check_interval=2, consecutive_steps=2, federrath_checks=federrath), save_max_vals=save_max_vals)
+                               # gamma = 1.001 emulates an isothermal flow, for which P / (gamma - 1) is not a thermal energy. The explicit
+                               # factor 3/2 is a HEURISTIC pressure-support proxy (3/2 P, the isothermal-gas energy density scale); it is NOT
+                               # Federrath et al.'s thermal-energy expression. The default (None) is the ideal-gas P / (gamma - 1).
+                               sink_formation=dict(source="gas", check_interval=2, consecutive_steps=2, federrath_checks=federrath,
+                                              federrath_thermal_factor=1.5), save_max_vals=save_max_vals)
         G_astropy = code(const.G, u.kpc ** 3 / (u.Msun * u.Gyr ** 2))
         rho, vx, vy, vz = generate_ics(sim, R, M, omega, AMPLITUDE)
         gas = NBodyGas(simulation=sim, rho=rho, vx=vx, vy=vy, vz=vz, cs=cs, gamma=GAMMA, name="gas", rho_floor=1.0e-6 * rho.min(),

@@ -21,7 +21,17 @@ class Diagnostics:
         self.rotation_errors = 0   # rotation curves that failed and were skipped (the run continues)
 
     def compute_energy(self, wave_functions, total_density, current_time=None):   # current_time is unused, kept for old callers
-        """Return energy components; Evolution passes them to Scribe."""
+        """Return energy components; Evolution passes them to Scribe.
+
+        What E_diss and E_tot_cons = K + W + U_iso + E_diss are (and are not): E_diss is the SIGNED sum of the energy jumps that the
+        irreversible processes book, not only physically radiated energy. Sponge: energy removed from psi. Gas / particle capture and
+        sink formation: kinetic energy lost in the inelastic merge plus the thermal energy of the removed gas. Sink merging: the
+        change of kinetic + analytic sink-sink potential energy. ULDM absorption: the whole change of K + W + U_iso (includes the
+        kinetic energy of the sinks and the gravitational energy of the moved mass), so E_tot_cons is conserved across it by
+        construction and is not a test of energy conservation of the absorption; the booked value may be negative.
+        NOT booked: the change of gravitational self- and cross-energy when mass moves between the Gaussian components of a sink or
+        between the grid and a sink (reservoir draining, gas / particle capture, formation, merging), so E_tot_cons shows jumps at those
+        events and is exactly conserved only where the omitted terms vanish."""
         K_flow, U_quantum, K_baryons = self._compute_kinetic_energy(wave_functions)
         K_total = K_flow + U_quantum + K_baryons
 
@@ -102,6 +112,7 @@ class Diagnostics:
 
         W_total = cp.real(W_w_self + W_s_self + W_cross + W_static)
 
+        self.W_parts = (W_w_self, W_s_self, W_cross)  # grid self-energy, sink-sink energy, grid-sink cross energy (per-event energy audit)
         self.W_self = cp.real(W_w_self + W_s_self + W_cross)  # pokud chceš mít "self" jako všechno bez static
         self.W_static = cp.real(W_static)
 
@@ -121,7 +132,7 @@ class Diagnostics:
             sqrt_rho = cp.sqrt(rho + 1e-30)  # Add small value to avoid division by zero
 
             # Compute gradients in Fourier space
-            psi_k = cp.fft.fftn(wf.psi)
+            psi_k = cp.fft.fftn(getattr(wf, 'multiplicity', 1) * wf.psi)   # density is |multiplicity*psi|^2, so K carries multiplicity^2
             sqrt_rho_k = cp.fft.fftn(sqrt_rho)
 
             grad_psi_squared = cp.zeros_like(rho, dtype=cp.float64)

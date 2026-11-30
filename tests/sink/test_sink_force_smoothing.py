@@ -116,8 +116,13 @@ def main():
     results = {}
     for smooth in (False, True):
         sink.smooth_force = smooth
-        grids = sink._smooth_force_grids(forces_environment) if smooth else forces_environment
-        rate_sink = M_SINK * node_force(grids)
+        if smooth:
+            sink._prepare_force_spectra(forces_environment)
+            node_value = cp.asnumpy(sink._reciprocal_environment_acceleration())[0]
+            sink._force_spectra = None
+        else:
+            node_value = node_force(forces_environment)
+        rate_sink = M_SINK * node_value
         balance = np.linalg.norm(rate_psi + rate_sink) / np.linalg.norm(rate_sink)
 
         # acceleration through the real drift: a very short drift from rest, the sink stays at the node
@@ -126,7 +131,7 @@ def main():
         dt = 1.0e-7
         sink.drift(dt, forces_environment)
         acceleration = cp.asnumpy(sink.velocities)[0] / dt
-        drift_error = np.linalg.norm(acceleration - node_force(grids)) / np.linalg.norm(node_force(grids))
+        drift_error = np.linalg.norm(acceleration - node_value) / np.linalg.norm(node_value)
         results[smooth] = (balance, drift_error)
         print(f"smooth_force = {smooth!s:5}: |rate psi + rate sink| / |rate sink| = {balance:.3e}, "
               f"drift acceleration vs node force: {drift_error:.2e}")

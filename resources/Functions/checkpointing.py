@@ -85,16 +85,22 @@ def _save_npz(path: Path, **arrays: Any) -> None:
 # switches that are plain attributes (not constructor arguments); stored so that resume keeps the physics
 SIMULATION_SWITCHES = ("sink_accretion", "sink_accretion_uldm", "sink_merging", "sink_merge_radius",
                        "baryon_time_centered_force", "strict_time_step")
-SINK_CLASS_ATTRIBUTES = ("bondi_local", "uldm_cross_section_scale")      # attributes of the SinkNBody class
+# Version of the sink accounting stored in the manifest ("sink_model_version"). 2: per-instance sink settings, pending (compensated)
+# mass / velocity arrays, the ULDM absorption uses the BH mass and credits the BH with what psi actually lost. A manifest without the
+# key was written by code in which the ULDM absorption used the BH + reservoir mass, credited the reservoir and settings were class-level.
+SINK_MODEL_VERSION = 2
 
 
 def simulation_config(simulation: Any) -> dict[str, Any]:
     from resources.Classes.Nbody_classes.Sink_N_Body import SinkNBody      # local import, as in _restore_component
+    new_sink_settings = {name: getattr(simulation, "_sink_instance_settings", {}).get(name, getattr(SinkNBody, name))
+                         for name in SinkNBody.INSTANCE_SETTINGS}
     return {
         "class_switches": {
             "simulation": {name: getattr(simulation, name) for name in SIMULATION_SWITCHES},
-            "sink_class": {name: getattr(SinkNBody, name) for name in SINK_CLASS_ATTRIBUTES},
         },
+        # settings of sinks that will be CREATED later (sink formation): what they would get now; existing sinks store their own
+        "new_sink_settings": new_sink_settings,
         "dim": simulation.dim,
         "boundaries": simulation.boundaries,
         "N": simulation.N,
@@ -199,6 +205,9 @@ def _save_component(directory: Path, index: int, component: Any) -> dict[str, An
             mass_bh=component.mass_bh,
             mass_res=component.mass_res,
             masses=component.masses,
+            mass_bh_pending=component.mass_bh_pending,
+            mass_res_pending=component.mass_res_pending,
+            velocity_pending=component.velocity_pending,
         )
         metadata = {
             "N": component.N,
@@ -215,6 +224,9 @@ def _save_component(directory: Path, index: int, component: Any) -> dict[str, An
             "accretion_history": component.accretion_history,
             "smooth_force": bool(getattr(component, "smooth_force", False)),
             "E_diss_uldm_total": float(getattr(component, "E_diss_uldm_total", 0.0)),
+            # the EFFECTIVE settings of this instance (instance value, else the class default) and the continuation counters
+            "settings": {name: getattr(component, name) for name in component.INSTANCE_SETTINGS},
+            "counters": {name: getattr(component, name) for name in component.INSTANCE_COUNTERS},
         }
     else:
         raise TypeError(f"Unsupported checkpoint component: {component_type}")
@@ -299,8 +311,16 @@ def save_checkpoint(
             if not run_file.exists():
                 _save_npy(run_file, simulation.evolution.static_potential_field)
 
+        tracker = getattr(getattr(simulation, "evolution", None), "sink_tracker", None)
+        tracker_entry = None
+        if tracker is not None:
+            _save_npy(temporary_directory / "sink_tracker.npy", tracker.threshold_counter)
+            tracker_entry = {"file": "sink_tracker.npy", "consecutive_steps_required": int(tracker.consecutive_steps_required)}
+
         manifest = {
             "schema_version": SCHEMA_VERSION,
+            "sink_model_version": SINK_MODEL_VERSION,
+            "sink_tracker": tracker_entry,
             "current_step": int(current_step),
             "current_time": float(current_time),
             "save_every": int(save_every),
@@ -463,6 +483,9 @@ def _restore_component(
             component.mass_bh = cp.asarray(arrays["mass_bh"])
             component.mass_res = cp.asarray(arrays["mass_res"])
             component.masses = cp.asarray(arrays["masses"])
+            for name in ("mass_bh_pending", "mass_res_pending", "velocity_pending"):          # absent in older checkpoints: zero
+                component.__dict__[name] = cp.asarray(arrays[name]) if name in arrays.files else cp.zeros_like(
+                    component.velocities if name == "velocity_pending" else component.mass_bh)
             component.m_particle = 1.0
             component.name = "sinks"
             component._density_cache = None
@@ -483,6 +506,13 @@ def _restore_component(
                 setattr(component, name, metadata[name])
             component.smooth_force = bool(metadata.get("smooth_force", False))     # absent in older checkpoints
             component.E_diss_uldm_total = float(metadata.get("E_diss_uldm_total", 0.0))     # absent in older checkpoints
+            # settings and counters are restored on THIS instance; the class defaults are never touched
+            for name, value in metadata.get("settings", {}).items():
+                if name in SinkNBody.INSTANCE_SETTINGS:
+                    setattr(component, name, value)
+            for name, value in metadata.get("counters", {}).items():
+                if name in SinkNBody.INSTANCE_COUNTERS:
+                    setattr(component, name, value)
             return component
 
     raise ValueError(f"Unsupported checkpoint component: {component_type}")
@@ -493,8 +523,14 @@ def load_checkpoint(
     path: str | os.PathLike[str],
     static_potential: Any = None,
     output_directory: str | os.PathLike[str] | None = None,
+    accept_legacy_uldm_model: bool = False,
 ) -> Any:
-    """Reconstruct a Simulation_Class instance from a published checkpoint."""
+    """Reconstruct a Simulation_Class instance from a published checkpoint.
+
+    accept_legacy_uldm_model: a checkpoint written before sink_model_version 2 with the ULDM absorption switched on used a different
+    physical model (rate from the BH + reservoir mass, mass credited to the reservoir). It is REJECTED unless this is True, and then
+    the run continues with the CURRENT model (rate from the BH mass, credit to the BH, discrete accounting): the physics changes,
+    it is not reproduced. Without the ULDM absorption older checkpoints load unchanged."""
     manifest_path = _resolve_manifest(path)
     manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
     if manifest.get("schema_version") != SCHEMA_VERSION:
@@ -504,6 +540,20 @@ def load_checkpoint(
         )
 
     config = manifest["simulation_config"]
+    legacy = manifest.get("sink_model_version") is None
+    n_sink_components = sum(1 for component in manifest["components"] if component["type"] == "SinkNBody")
+    if n_sink_components > 1:
+        raise ValueError(f"This checkpoint holds {n_sink_components} SinkNBody components; a simulation supports exactly one "
+                         f"(several black holes are several sinks inside one SinkNBody).")
+    uldm_on = bool(config.get("class_switches", {}).get("simulation", {}).get("sink_accretion_uldm", False))
+    if legacy and uldm_on and not accept_legacy_uldm_model:
+        raise ValueError(
+            "This checkpoint was written by an older version with sim.sink_accretion_uldm = True. The ULDM absorption model has "
+            "changed since (rate from the BH mass instead of BH + reservoir, mass credited to the BH instead of the reservoir, "
+            "discrete mass / momentum accounting), so the run cannot be continued with the same physics and the old model is not "
+            "kept. Either finish it with the old code, or load it with from_checkpoint(..., accept_legacy_uldm_model=True) to "
+            "continue with the CURRENT model (a deliberate change of the physics at this step)."
+        )
     static_file = manifest.get("static_potential_run_file")            # run folder = <run>/checkpoints/step_*/../..
     static_path = None if static_file is None else manifest_path.parent.parent.parent / static_file
     if static_path is None and manifest.get("static_potential_file") is not None:      # older layout: inside the checkpoint folder
@@ -560,8 +610,20 @@ def load_checkpoint(
     switches = config.get("class_switches", {})       # absent in older checkpoints: the class defaults stay
     for name, value in switches.get("simulation", {}).items():
         setattr(simulation, name, value)
-    for name, value in switches.get("sink_class", {}).items():
-        setattr(SinkNBody, name, value)
+    # sink settings are per instance. Sinks that exist get their own stored values (_restore_component); an older checkpoint stored
+    # them for the CLASS: they go to the restored instances now, and (with the new_sink_settings of this version) to sinks created
+    # later through simulation._sink_instance_settings. The SinkNBody class itself is never modified.
+    legacy_settings = {k: v for k, v in switches.get("sink_class", {}).items() if k in SinkNBody.INSTANCE_SETTINGS}
+    for component in simulation.baryonic_matter:
+        if isinstance(component, SinkNBody):
+            for name, value in legacy_settings.items():
+                if name not in component.__dict__:
+                    setattr(component, name, value)
+    new_settings = {k: v for k, v in config.get("new_sink_settings", legacy_settings).items() if k in SinkNBody.INSTANCE_SETTINGS}
+    simulation._sink_instance_settings = new_settings
+    tracker_entry = manifest.get("sink_tracker")
+    simulation._restart_sink_tracker = (
+        np.load(directory / tracker_entry["file"], allow_pickle=False) if tracker_entry else None)
     simulation.E_diss_sponge_total = float(manifest.get("E_diss_sponge_total", 0.0))  # absent in older checkpoints
     if config.get("spin") is not None:
         simulation.spin = config["spin"]

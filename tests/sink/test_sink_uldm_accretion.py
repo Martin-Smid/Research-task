@@ -96,12 +96,18 @@ def check_plane_wave():
     lost = before - mass_of(field_b, sim)
     print(f"strong absorption: dM {dM_b:.6e}, psi lost {lost:.6e}")
     assert dM_b > 0.0 and abs(dM_b - lost) <= 1.0e-12 * lost, "the sink gain differs from the mass lost by psi"
-    assert abs(float(sink.mass_res[0]) - dM) <= 1.0e-12 * dM and abs(float(sink.masses[0]) - M_SINK - dM) <= 1.0e-6 * dM      # rounding of 1e9 + dM
+    # the absorption happens at the horizon: the mass goes to mass_bh, not to the reservoir (SinkNBody.uldm_to_reservoir = False)
+    assert float(sink.mass_res[0]) == 0.0 and abs(float(sink.mass_bh[0]) - M_SINK - dM) <= 1.0e-6 * dM      # rounding of 1e9 + dM
+    assert abs(float(sink.masses[0]) - M_SINK - dM) <= 1.0e-6 * dM
     assert abs(sink.total_accreted_mass - dM) <= 1.0e-12 * dM and sink.accretion_history[-1][0] == "uldm_absorption"
     dP = (float(sink.masses[0]) * cp.asnumpy(sink.velocities)[0])        # started at rest
     expected_p = dM * sim.h_bar_tilde * k
     print(f"momentum: dP = {dP}, dM hbar k = {expected_p:.6e}")
-    assert abs(dP[0] / expected_p - 1.0) < 1.0e-9 and abs(dP[1]) < 1.0e-9 * expected_p and abs(dP[2]) < 1.0e-9 * expected_p
+    # the sink gets what the spectral psi actually lost (SinkNBody.accrete_from_uldm, momentum remainder convention); this equals
+    # the continuum hbar_tilde k dM up to the discrete (non-product-rule) correction, measured below 1e-3 here
+    dP_psi = np.array(sink.uldm_last_report["dP_psi"])
+    assert np.allclose(dP, dP_psi, rtol=1.0e-9, atol=1.0e-9 * expected_p), "sink momentum must equal the momentum psi lost"
+    assert abs(dP[0] / expected_p - 1.0) < 1.0e-3 and abs(dP[1]) < 1.0e-3 * expected_p and abs(dP[2]) < 1.0e-3 * expected_p
     print("PASS: plane wave absorption (mass, rate, momentum)")
 
 
@@ -118,7 +124,7 @@ def check_large_kdt():
     dM = sink.accrete_from_uldm([field], DT)
     rho = field.calculate_density()
     lost = before - mass_of(field, sim)
-    gains = cp.asnumpy(sink.mass_res)
+    gains = cp.asnumpy(sink.mass_bh) - np.array([M_SINK, 2.0 * M_SINK])
     print(f"large K dt: dM {dM:.6e}, psi lost {lost:.6e}, per sink {gains}, min rho {float(rho.min()):.3e}")
     assert bool(cp.isfinite(field.psi).all()) and bool(cp.isfinite(sink.velocities).all()) and np.isfinite(dM)
     assert float(rho.min()) >= 0.0 and bool((rho <= rho_before * (1.0 + 1.0e-12)).all())

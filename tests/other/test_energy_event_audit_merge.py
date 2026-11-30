@@ -1,0 +1,120 @@
+"""Test: formation followed immediately by a merger writes TWO audit rows (formation, then merging_after_formation), with a snapshot
+taken in between (Evolution._check_and_form_sinks, sim.audit_energy_events).
+
+Setup
+    Two clumps of three cold particles at (+-1.5, 0, 0) kpc, 3 kpc apart (more than the aggregation radius of 2 cells = 1.25 kpc, so
+    they form two sinks) with merge_r_cells = 8 (5 kpc), merge_interval = 1: the two new sinks are bound and merge right after the
+    formation. _check_and_form_sinks is called once, directly.
+
+Checks
+    1 the call forms two sinks and merges them into one
+    2 energy_events.csv has the rows "formation" then "merging_after_formation" (consecutive order numbers, same step); the formation
+      row removes all particles, the merging row has no particle change and a nonzero ledger entry dL_merge
+    3 the two rows add up to the pre/post change of the whole call, measured independently (two snapshots around the call): the
+      mechanical energy, the ledger and every column of both
+    4 the merging row alone is not the combined change (the intermediate snapshot separates the two operations)
+    5 audit off: no file, same result (one sink of the same mass)"""
+
+from pathlib import Path
+import contextlib
+import csv
+import io
+import shutil
+import sys
+import tempfile
+
+PROJECT_ROOT = Path(__file__).resolve().parents[2]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+import cupy as cp
+import numpy as np
+
+from resources.Classes.Nbody_classes.Baryonic_N_body import Baryons
+from resources.Classes.Simulation_Class import Simulation_Class
+
+BOX, N_GRID = 10.0, 32
+POSITIONS = [[1.5, 0.0, 0.0], [1.6, 0.1, 0.0], [1.5, 0.1, 0.1], [-1.5, 0.0, 0.0], [-1.6, 0.1, 0.0], [-1.5, 0.1, 0.1]]
+MASS_EACH = 6.0e8
+TOLERANCE = 1.0e-9
+MECH = ("K_sink", "K_nonsink_baryons", "K_waves", "W_grid_self", "W_sink_self", "W_cross", "U_iso")
+LEDGER = ("L_form", "L_kin", "L_merge", "L_uldm", "L_sponge")
+COLUMNS = {"dK_sink": "K_sink", "dK_nonsink_baryons": "K_nonsink_baryons", "dK_waves": "K_waves", "dW_grid_self": "W_grid_self",
+           "dW_sink_self": "W_sink_self", "dW_cross": "W_cross", "dU_iso": "U_iso", "dL_form": "L_form", "dL_kin": "L_kin",
+           "dL_merge": "L_merge", "dL_uldm": "L_uldm", "dL_sponge": "L_sponge", "dM_bh": "M_bh", "dM_res": "M_res", "dM_particles": "M_particles"}
+
+
+def build(audit, tmp):
+    with contextlib.redirect_stdout(io.StringIO()):
+        sim = Simulation_Class(dim=3, boundaries=[(-BOX, BOX)] * 3, N=N_GRID, total_time=0.1, h=1.0e-3, order_of_evolution=2, use_gravity=True,
+                               use_units=True, use_sponge=False, self_int=False, output_root=tmp,
+                               sink_formation=dict(density_threshold=1.0, consecutive_steps=1, check_interval=1, merge_r_cells=8, merge_interval=1))
+        particles = Baryons(sim, N_particles=len(POSITIONS), total_mass=MASS_EACH * len(POSITIONS), init_profile="uniform")
+        particles.positions = cp.asarray(POSITIONS, dtype=cp.float64)
+        particles.velocities = cp.zeros((len(POSITIONS), 3), dtype=cp.float64)
+        sim.add_baryons(particles)
+        sim.audit_energy_events = audit
+        sim.initialize_simulation()
+        sim.evolution.scribe.snapshot_directory = tmp                 # evolve() sets it; the call below does not go through evolve
+    return sim
+
+
+def main():
+    tmp = tempfile.mkdtemp(prefix="energy_audit_merge_")
+    try:
+        sim = build(True, tmp)
+        evo = sim.evolution
+        formed_sinks = []
+        original = evo._form_sinks
+        evo._form_sinks = lambda wfs=None: (lambda r: (formed_sinks.append(evo.sink_system.N if evo.sink_system is not None else 0), r)[1])(original(wfs))
+        evo._audit_step = 0
+        before = evo._audit_snapshot([])
+        with contextlib.redirect_stdout(io.StringIO()):
+            created = evo._check_and_form_sinks(0)
+        after = evo._audit_snapshot([])
+        sink = evo.sink_system
+        print(f"1 sinks right after the formation: {formed_sinks[0]}, after the merger: {sink.N}; mass {float(sink.masses.sum()):.4e} "
+              f"(particles {MASS_EACH * len(POSITIONS):.4e})")
+        assert created and formed_sinks[0] == 2 and sink.N == 1, "set-up: the formation must make two sinks that merge into one"
+
+        rows = list(csv.DictReader(open(Path(tmp) / "energy_events.csv", newline="")))
+        rows = [r for r in rows if r["event"] != "between_events"]
+        assert [r["event"] for r in rows] == ["formation", "merging_after_formation"], [r["event"] for r in rows]
+        form, merge = rows
+        f = lambda r, c: float(r[c]) if r[c] != "" else 0.0
+        assert int(form["order"]) + 1 == int(merge["order"]) and form["step"] == merge["step"]
+        assert f(form, "dN_particles") == -len(POSITIONS) and f(merge, "dN_particles") == 0.0 and f(merge, "dL_merge") != 0.0
+        print(f"2 rows: {form['event']} (order {form['order']}, dN {form['dN_particles']}, sum {f(form, 'sum'):+.4e}), "
+              f"{merge['event']} (order {merge['order']}, dL_merge {f(merge, 'dL_merge'):+.4e}, sum {f(merge, 'sum'):+.4e})")
+
+        scale = max(abs(before[k]) for k in MECH) + max(abs(f(r, "sum")) for r in rows)
+        mech_total = sum(after[k] - before[k] for k in MECH)
+        ledger_total = sum(after[k] - before[k] for k in LEDGER)
+        mech_rows, ledger_rows = f(form, "dE_mech") + f(merge, "dE_mech"), f(form, "dE_ledger") + f(merge, "dE_ledger")
+        print(f"3 combined pre/post: mechanical {mech_total:+.9e}, ledger {ledger_total:+.9e}; rows: {mech_rows:+.9e}, {ledger_rows:+.9e}")
+        assert abs(mech_total - mech_rows) <= TOLERANCE * scale and abs(ledger_total - ledger_rows) <= TOLERANCE * scale
+        for column, key in COLUMNS.items():
+            assert abs((after[key] - before[key]) - (f(form, column) + f(merge, column))) <= TOLERANCE * scale, f"column {column}"
+        # 4
+        assert abs(f(merge, "dE_mech")) > 1.0e-6 * scale or abs(f(merge, "dE_ledger")) > 1.0e-6 * scale, "the merging row is empty"
+        assert abs(f(merge, "sum") - (mech_total + ledger_total)) > 1.0e-6 * scale, "the merging row alone must not be the combined change"
+        print(f"4 merging row alone {f(merge, 'sum'):+.4e} differs from the combined {mech_total + ledger_total:+.4e}")
+
+        tmp_off = tempfile.mkdtemp(prefix="energy_audit_merge_off_")
+        try:
+            sim_off = build(False, tmp_off)
+            with contextlib.redirect_stdout(io.StringIO()):
+                created_off = sim_off.evolution._check_and_form_sinks(0)
+            sink_off = sim_off.evolution.sink_system
+            assert created_off and sink_off.N == 1 and not (Path(tmp_off) / "energy_events.csv").exists()
+            assert np.array_equal(cp.asnumpy(sink_off.masses), cp.asnumpy(sink.masses)) and np.array_equal(cp.asnumpy(sink_off.positions), cp.asnumpy(sink.positions))
+            print("5 audit off: no file, the same single sink (mass and position identical)")
+        finally:
+            shutil.rmtree(tmp_off, ignore_errors=True)
+        print("PASS: formation and the merger that follows it are two audit rows that add up to the combined change")
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+
+
+if __name__ == "__main__":
+    main()

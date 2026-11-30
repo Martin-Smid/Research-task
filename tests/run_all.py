@@ -26,6 +26,7 @@ from test_gas_vacuum_hole_between_flows import main as test_gas_vacuum_hole_betw
 from test_gas_sod_shock_tube import main as test_gas_sod_shock_tube
 from test_particle_breathing_soliton import main as test_particle_breathing_soliton
 from test_particle_kepler_orbit import main as test_particle_kepler_orbit
+from test_particle_nbody_baryons import main as test_particle_nbody_baryons
 from test_particle_time_centered_force import main as test_particle_time_centered_force
 from test_sink_gas_accretion_energy import main as test_sink_gas_accretion_energy
 from test_sink_force_vs_analytic import main as test_sink_force_vs_analytic
@@ -37,6 +38,25 @@ from test_boss_bodenheimer import main as test_boss_bodenheimer
 from test_sink_bondi_local import main as test_sink_bondi_local
 from test_sink_force_smoothing import main as test_sink_force_smoothing
 from test_sink_pair_smoothed import main as test_sink_pair_smoothed
+from test_sink_validation import main as test_sink_validation
+from test_sink_gas_accretion_conservation import main as test_sink_gas_accretion_conservation
+from test_sink_pair_kernel import main as test_sink_pair_kernel
+from test_sink_pair_periodic import main as test_sink_pair_periodic
+from test_sink_force_balance import main as test_sink_force_balance
+from test_sink_merging_model import main as test_sink_merging_model
+from test_sink_particle_accretion import main as test_sink_particle_accretion
+from test_sink_uldm_accretion import main as test_sink_uldm_accretion
+from test_sink_uldm_absorption_model import main as test_sink_uldm_absorption_model
+from test_sink_formation_geometry import main as test_sink_formation_geometry
+from test_sink_uldm_transaction import main as test_sink_uldm_transaction
+from test_sink_reservoir_pending import main as test_sink_reservoir_pending
+from test_sponge_multiplicity import main as test_sponge_multiplicity
+from test_energy_event_audit import main as test_energy_event_audit
+from test_energy_event_audit_merge import main as test_energy_event_audit_merge
+from test_sink_gas_accretion_invalid import main as test_sink_gas_accretion_invalid
+from test_sink_formation_candidates import main as test_sink_formation_candidates
+from test_sink_single_system import main as test_sink_single_system
+from test_checkpoint_sink_state import main as test_checkpoint_sink_state
 from test_max_values_during_run import main as test_max_values_during_run
 from test_time_step_strict import main as test_time_step_strict
 from test_self_int_default import main as test_self_int_default
@@ -45,6 +65,7 @@ from test_checkpoint_snapshot_reuse import main as test_checkpoint_snapshot_reus
 from test_sim_class_inputs import main as test_sim_class_inputs
 from test_sim_class_validation import main as test_sim_class_validation
 from test_sponge_energy import main as test_sponge_energy
+from test_diagnostics_kinetic_multiplicity import main as test_diagnostics_kinetic_multiplicity
 from test_static_potential_baryons import main as test_static_potential_baryons
 from test_checkpoint_switches import main as test_checkpoint_switches
 from test_checkpoint_extras import main as test_checkpoint_extras
@@ -73,6 +94,7 @@ def main():
         ("sink potential centred on the sink", test_sink_potential_position),
         ("accretion removes energy with mass", test_sink_gas_accretion_energy),
         ("particle integrator on a circular orbit around a sink", test_particle_kepler_orbit),
+        ("NBody / Baryons: drift, cache, validation, initial conditions", test_particle_nbody_baryons),
         ("sink force on the grid vs analytic formula", test_sink_force_vs_analytic),
         ("particle in a breathing soliton converges in h (frozen force)", test_particle_breathing_soliton),
         ("time-centred force: second order in h in a breathing soliton", test_particle_time_centered_force),
@@ -84,6 +106,25 @@ def main():
         ("Bondi-Hoyle accretion with local cs and v_rel", test_sink_bondi_local),
         ("sink force smoothing gives action = reaction with psi", test_sink_force_smoothing),
         ("smoothed sinks attract with s^2 = 2 eps^2 (force and energy)", test_sink_pair_smoothed),
+        ("sink input validation, array ownership, irreversible-process guards", test_sink_validation),
+        ("gas accretion allocates shared cells conservatively", test_sink_gas_accretion_conservation),
+        ("softened pair force: stable kernel, third law, energy derivative", test_sink_pair_kernel),
+        ("periodic mean-density approximation of the pair force (measured)", test_sink_pair_periodic),
+        ("reservoir-aware force smoothing and momentum balance", test_sink_force_balance),
+        ("merging: shared energy model, binding criterion, limits", test_sink_merging_model),
+        ("particle accretion: minimum image, eligible sink, conservation", test_sink_particle_accretion),
+        ("ULDM absorption into sinks (plane wave, energy booking, evolve)", test_sink_uldm_accretion),
+        ("ULDM absorption model: summed rates, Hui closure, kernel, fields", test_sink_uldm_absorption_model),
+        ("sink formation geometry, floor, overlap, validation", test_sink_formation_geometry),
+        ("ULDM absorption: transaction, exact mass / momentum accounting, pending mass", test_sink_uldm_transaction),
+        ("reservoir drain moves represented and pending mass", test_sink_reservoir_pending),
+        ("sponge energy uses the multiplicity convention", test_sponge_multiplicity),
+        ("per-event energy audit (energy_events.csv)", test_energy_event_audit),
+        ("energy audit: formation and the following merger are two rows", test_energy_event_audit_merge),
+        ("gas accretion: invalid cells, overflow, vacuum", test_sink_gas_accretion_invalid),
+        ("sink formation: a rejected candidate does not hide a valid neighbour", test_sink_formation_candidates),
+        ("exactly one SinkNBody per simulation", test_sink_single_system),
+        ("sink state in checkpoints: per-instance settings, pending, tracker, legacy, resume", test_checkpoint_sink_state),
         ("max_values.csv is written during the run", test_max_values_during_run),
         ("strict_time_step raises above the stability limit", test_time_step_strict),
         ("self_int is off by default", test_self_int_default),
@@ -92,6 +133,7 @@ def main():
         ("Simulation_Class inputs: errors, int params, num_steps, sponge default, CuPy grids, gaussian", test_sim_class_inputs),
         ("Simulation_Class validation: positive parameters, boundaries, units, current_time", test_sim_class_validation),
         ("sponge energy is booked in E_diss (E_tot_cons holds, resume keeps it)", test_sponge_energy),
+        ("kinetic energy scales as multiplicity^2", test_diagnostics_kinetic_multiplicity),
         ("static_potential acts on particles, sinks, gas and is stored in checkpoints", test_static_potential_baryons),
         ("class-level switches are stored in checkpoints", test_checkpoint_switches),
         ("static_potential stored once per run, E_diss_uldm_total stored", test_checkpoint_extras),

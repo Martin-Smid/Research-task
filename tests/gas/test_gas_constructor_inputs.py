@@ -5,7 +5,8 @@
     2) Invalid parameters raise ValueError instead of producing NaN later; rho together with total_mass, or v together with
        vx / vy / vz, is ambiguous and raises ValueError too.
     3) Simulation_Class._get_first_gas_system picks an NBodyGas by type, not by a class name that ends with "gas".
-    4) NBodyGas.compute_rotation_curve has the same leading arguments as NBody.compute_rotation_curve (mass_weighted last)."""
+    4) NBodyGas.compute_rotation_curve has the same leading arguments as NBody.compute_rotation_curve (mass_weighted last).
+    5) Non-finite initial velocities raise ValueError; free_fall_estimate rejects non-positive or non-finite inputs."""
 
 from contextlib import redirect_stdout
 from pathlib import Path
@@ -21,7 +22,7 @@ import cupy as cp
 import numpy as np
 
 from resources.Classes.Nbody_classes.NBody import NBody
-from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
+from resources.Classes.Nbody_classes.NBodyGas import NBodyGas, free_fall_estimate
 from resources.Classes.Simulation_Class import Simulation_Class
 
 N = 8
@@ -109,12 +110,40 @@ def check_rotation_signature():
     print("PASS: compute_rotation_curve argument order matches NBody (mass_weighted last):", gas_names)
 
 
+def check_velocity_and_free_fall_inputs(sim):
+    shape = (N,) * 3
+    for value in (cp.nan, cp.inf):
+        bad = cp.zeros(shape)
+        bad[1, 1, 1] = value
+        expect_value_error(sim, f"vx {value}", vx=bad)
+        comps = [cp.zeros(shape), bad, cp.zeros(shape)]
+        try:
+            NBodyGas(simulation=sim, rho=cp.ones(shape), v=comps)
+        except ValueError as error:
+            assert "v[1]" in str(error), error
+        else:
+            raise AssertionError(f"v[1] {value}: ValueError expected")
+    for label, kwargs in {"mass = 0": dict(mass=0.0), "radius < 0": dict(radius=-1.0), "G = 0": dict(G=0.0), "mass nan": dict(mass=float("nan")),
+                          "radius inf": dict(radius=float("inf")), "G inf": dict(G=float("inf")),
+                          "steps_per_t_ff = 0": dict(steps_per_t_ff=0), "steps_per_t_ff = 1.5": dict(steps_per_t_ff=1.5)}.items():
+        args = dict(mass=1.0e11, radius=5.0, G=1.0, print_summary=False)
+        args.update(kwargs)
+        try:
+            free_fall_estimate(**args)
+        except ValueError:
+            continue
+        raise AssertionError(f"free_fall_estimate {label}: ValueError expected")
+    free_fall_estimate(1.0e11, 5.0, print_summary=False)                  # valid input, default G
+    print("PASS: non-finite velocities and invalid free_fall_estimate inputs raise ValueError")
+
+
 def main():
     sim = make_sim()
     check_input_copy(sim)
     check_validation(sim)
     check_first_gas_by_type(sim)
     check_rotation_signature()
+    check_velocity_and_free_fall_inputs(sim)
 
 
 if __name__ == "__main__":

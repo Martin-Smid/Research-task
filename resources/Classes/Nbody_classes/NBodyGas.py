@@ -11,6 +11,12 @@ def free_fall_estimate(mass, radius, G=None, steps_per_t_ff=100, print_summary=T
     densest point at ~1.05 t_ff in simulations. A step much larger than t_ff / 100 makes the gas need
     many CFL substeps, and beyond max_substeps the run stops with a FloatingPointError.
     With use_units=False pass G=1 (otherwise G is the astropy value in kpc^3 / (Msun Gyr^2) and the times are wrong)."""
+    if not (np.isfinite(mass) and mass > 0.0 and np.isfinite(radius) and radius > 0.0):
+        raise ValueError(f"mass and radius must be finite and > 0, got mass={mass}, radius={radius}")
+    if G is not None and not (np.isfinite(G) and G > 0.0):
+        raise ValueError(f"G must be finite and > 0, got {G}")
+    if int(steps_per_t_ff) != steps_per_t_ff or steps_per_t_ff < 1:
+        raise ValueError(f"steps_per_t_ff must be an integer >= 1, got {steps_per_t_ff}")
     if G is None:
         from astropy import constants
         G = constants.G.to("kpc3/(Msun Gyr2)").value
@@ -176,6 +182,10 @@ class NBodyGas:
             self.vx = self.vel[0]
             self.vy = self.vel[1] if self.dim >= 2 else cp.zeros(shape, dtype=cp.float64)
             self.vz = self.vel[2] if self.dim >= 3 else cp.zeros(shape, dtype=cp.float64)
+
+        for i, v_i in enumerate(self.vel):
+            if not bool(cp.all(cp.isfinite(v_i))):
+                raise ValueError(f"v[{i}] must contain finite values")
 
         # -------------------------
         # Initialize total energy density

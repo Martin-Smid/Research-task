@@ -108,7 +108,7 @@ def main():
             booked = f(r, "dE_ledger")
             lost = -(f(r, "dK_sink") + f(r, "dK_nonsink_baryons"))
             assert abs(booked - lost) <= TOLERANCE * scale, f"step {r['step']}: ledger {booked:.9e} is not the kinetic energy lost {lost:.9e}"
-            assert abs(f(r, "sum") - (f(r, "dW_grid_self") + f(r, "dW_sink_self") + f(r, "dW_cross") + f(r, "dU_iso") + f(r, "dK_waves"))) <= TOLERANCE * scale
+            assert abs(f(r, "sum") - (f(r, "dW_grid_self") + f(r, "dW_sink_self") + f(r, "dW_cross") + f(r, "dW_static") + f(r, "dU_iso") + f(r, "dK_waves"))) <= TOLERANCE * scale
         print(f"3 formation (step {formation['step']}): dN {formation['dN_particles']}, ledger {f(formation, 'dE_ledger'):.4e} = kinetic energy lost; "
               f"dW grid/sink/cross {f(formation, 'dW_grid_self'):+.4e} / {f(formation, 'dW_sink_self'):+.4e} / {f(formation, 'dW_cross'):+.4e}, "
               f"sum {f(formation, 'sum'):+.4e}; {len(captures)} capture rows")

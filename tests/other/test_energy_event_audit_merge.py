@@ -13,7 +13,9 @@ Checks
     3 the two rows add up to the pre/post change of the whole call, measured independently (two snapshots around the call): the
       mechanical energy, the ledger and every column of both
     4 the merging row alone is not the combined change (the intermediate snapshot separates the two operations)
-    5 audit off: no file, same result (one sink of the same mass)"""
+    5 audit off: no file, same result (one sink of the same mass)
+    6 with a static potential the rows still add up to the change that the MAIN diagnostic (compute_energy: K + W + U_iso + E_diss, W
+      including the static term) sees across the call, and the static term is its own column (dW_static, nonzero at the formation)"""
 
 from pathlib import Path
 import contextlib
@@ -37,17 +39,22 @@ BOX, N_GRID = 10.0, 32
 POSITIONS = [[1.5, 0.0, 0.0], [1.6, 0.1, 0.0], [1.5, 0.1, 0.1], [-1.5, 0.0, 0.0], [-1.6, 0.1, 0.0], [-1.5, 0.1, 0.1]]
 MASS_EACH = 6.0e8
 TOLERANCE = 1.0e-9
-MECH = ("K_sink", "K_nonsink_baryons", "K_waves", "W_grid_self", "W_sink_self", "W_cross", "U_iso")
+MECH = ("K_sink", "K_nonsink_baryons", "K_waves", "W_grid_self", "W_sink_self", "W_cross", "W_static", "U_iso")
 LEDGER = ("L_form", "L_kin", "L_merge", "L_uldm", "L_sponge")
 COLUMNS = {"dK_sink": "K_sink", "dK_nonsink_baryons": "K_nonsink_baryons", "dK_waves": "K_waves", "dW_grid_self": "W_grid_self",
-           "dW_sink_self": "W_sink_self", "dW_cross": "W_cross", "dU_iso": "U_iso", "dL_form": "L_form", "dL_kin": "L_kin",
+           "dW_sink_self": "W_sink_self", "dW_cross": "W_cross", "dW_static": "W_static", "dU_iso": "U_iso", "dL_form": "L_form", "dL_kin": "L_kin",
            "dL_merge": "L_merge", "dL_uldm": "L_uldm", "dL_sponge": "L_sponge", "dM_bh": "M_bh", "dM_res": "M_res", "dM_particles": "M_particles"}
 
 
-def build(audit, tmp):
+def static_well(sim):
+    x, y, z = sim.grids
+    return 5.0 * (x ** 2 + y ** 2 + z ** 2)
+
+
+def build(audit, tmp, static=None):
     with contextlib.redirect_stdout(io.StringIO()):
         sim = Simulation_Class(dim=3, boundaries=[(-BOX, BOX)] * 3, N=N_GRID, total_time=0.1, h=1.0e-3, order_of_evolution=2, use_gravity=True,
-                               use_units=True, use_sponge=False, self_int=False, output_root=tmp,
+                               use_units=True, use_sponge=False, self_int=False, output_root=tmp, static_potential=static,
                                sink_formation=dict(density_threshold=1.0, consecutive_steps=1, check_interval=1, merge_r_cells=8, merge_interval=1))
         particles = Baryons(sim, N_particles=len(POSITIONS), total_mass=MASS_EACH * len(POSITIONS), init_profile="uniform")
         particles.positions = cp.asarray(POSITIONS, dtype=cp.float64)
@@ -111,6 +118,28 @@ def main():
             print("5 audit off: no file, the same single sink (mass and position identical)")
         finally:
             shutil.rmtree(tmp_off, ignore_errors=True)
+        # 6 static potential: compare with the main diagnostic, not with the audit's own snapshot
+        tmp_static = tempfile.mkdtemp(prefix="energy_audit_merge_static_")
+        try:
+            sim_s = build(True, tmp_static, static=static_well)
+            evo_s = sim_s.evolution
+            evo_s._audit_step = 0
+            main_energy = lambda: (lambda v: (float(v["K_total"] + v["W"] + v["U_iso"]), float(v["E_diss"])))(evo_s.diagnostics.compute_energy([], evo_s._compute_total_density([])))
+            mech0, led0 = main_energy()
+            with contextlib.redirect_stdout(io.StringIO()):
+                evo_s._check_and_form_sinks(0)
+            mech1, led1 = main_energy()
+            rows_s = [r for r in csv.DictReader(open(Path(tmp_static) / "energy_events.csv", newline="")) if r["event"] != "between_events"]
+            assert [r["event"] for r in rows_s] == ["formation", "merging_after_formation"]
+            total_rows = sum(f(r, "sum") for r in rows_s)
+            main_change = (mech1 - mech0) + (led1 - led0)
+            scale_s = max(abs(mech0), abs(mech1), abs(main_change))
+            print(f"6 static potential: rows add up to {total_rows:+.9e}; main diagnostic K + W(with static) + U + E_diss changed by {main_change:+.9e}; "
+                  f"dW_static at the formation {f(rows_s[0], 'dW_static'):+.4e}")
+            assert abs(f(rows_s[0], "dW_static")) > 1.0e-6 * scale_s, "the static term is missing from the formation row"
+            assert abs(total_rows - main_change) <= TOLERANCE * scale_s, "the rows do not add up to the change of the main diagnostic with a static potential"
+        finally:
+            shutil.rmtree(tmp_static, ignore_errors=True)
         print("PASS: formation and the merger that follows it are two audit rows that add up to the combined change")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

@@ -1081,11 +1081,12 @@ class Evolution_Class:
 
     # ---- optional per-event energy audit (sim.audit_energy_events = True; default off, nothing is computed or written then) ----
     AUDIT_COLUMNS = ["step", "order", "event", "ledger_kind", "dN_particles", "dM_particles", "dM_gas", "dM_bh", "dM_res", "dM_pending",
-                     "dM_psi", "dK_sink", "dK_nonsink_baryons", "dK_waves", "dW_grid_self", "dW_sink_self", "dW_cross", "dU_iso",
+                     "dM_psi", "dK_sink", "dK_nonsink_baryons", "dK_waves", "dW_grid_self", "dW_sink_self", "dW_cross", "dW_static", "dU_iso",
                      "dE_mech", "dE_ledger", "sum", "dL_form", "dL_kin", "dL_merge", "dL_uldm", "dL_sponge"]
 
     def _audit_snapshot(self, wave_functions):
-        """Mechanical energy (K + W + U_iso, split into its parts), masses and ledger entries of the whole simulation right now."""
+        """Mechanical energy (K + W + U_iso with W = grid self + sink self + cross + static, split into its parts), masses and ledger entries
+        of the whole simulation right now (the parts add up to what compute_energy reports as K_total + W + U_iso)."""
         wfs = wave_functions or []
         values = self.diagnostics.compute_energy(wfs, self._compute_total_density(wfs))
         W_grid, W_sink_self, W_cross = (float(w) for w in self.diagnostics.W_parts)
@@ -1103,7 +1104,7 @@ class Evolution_Class:
                     M_pending=pend("mass_bh_pending") + pend("mass_res_pending"),
                     M_psi=sum(float(cp.sum(w.calculate_density())) * float(self.simulation.dV) for w in wfs),
                     K_sink=K_sink, K_nonsink_baryons=float(values["K_baryons"]) - K_sink, K_waves=float(values["K_flow"] + values["U_quantum"]),
-                    W_grid_self=W_grid, W_sink_self=W_sink_self, W_cross=W_cross, U_iso=float(values["U_iso"]),
+                    W_grid_self=W_grid, W_sink_self=W_sink_self, W_cross=W_cross, W_static=float(values["W_static"]), U_iso=float(values["U_iso"]),
                     L_form=led("E_diss_formation_total"), L_kin=led("E_diss_kin_total"), L_merge=led("E_diss_merge_total"),
                     L_uldm=led("E_diss_uldm_total"), L_sponge=float(getattr(self.simulation, "E_diss_sponge_total", 0.0)))
 
@@ -1148,9 +1149,9 @@ class Evolution_Class:
         row = {c: after[k] - before[k] for c, k in (("dN_particles", "N_particles"), ("dM_particles", "M_particles"), ("dM_gas", "M_gas"),
                ("dM_bh", "M_bh"), ("dM_res", "M_res"), ("dM_pending", "M_pending"), ("dM_psi", "M_psi"), ("dK_sink", "K_sink"),
                ("dK_nonsink_baryons", "K_nonsink_baryons"), ("dK_waves", "K_waves"), ("dW_grid_self", "W_grid_self"),
-               ("dW_sink_self", "W_sink_self"), ("dW_cross", "W_cross"), ("dU_iso", "U_iso"), ("dL_form", "L_form"), ("dL_kin", "L_kin"),
+               ("dW_sink_self", "W_sink_self"), ("dW_cross", "W_cross"), ("dW_static", "W_static"), ("dU_iso", "U_iso"), ("dL_form", "L_form"), ("dL_kin", "L_kin"),
                ("dL_merge", "L_merge"), ("dL_uldm", "L_uldm"), ("dL_sponge", "L_sponge"))}
-        row["dE_mech"] = sum(row[c] for c in ("dK_sink", "dK_nonsink_baryons", "dK_waves", "dW_grid_self", "dW_sink_self", "dW_cross", "dU_iso"))
+        row["dE_mech"] = sum(row[c] for c in ("dK_sink", "dK_nonsink_baryons", "dK_waves", "dW_grid_self", "dW_sink_self", "dW_cross", "dW_static", "dU_iso"))
         row["dE_ledger"] = sum(row[c] for c in ("dL_form", "dL_kin", "dL_merge", "dL_uldm", "dL_sponge"))
         row["sum"] = row["dE_mech"] + row["dE_ledger"]
         self._audit_order = getattr(self, "_audit_order", 0) + 1

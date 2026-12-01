@@ -52,12 +52,30 @@ def _two_sum(a, b):
 
 
 def _credit(value, pending, increment):
-    """Add `increment` to value + pending (a compensated pair: the exact quantity is value + pending, |pending| <= ulp(value) / 2).
-    Returns the new (value, pending). `value` is the correctly rounded total, so everything that reads `value` (gravity, rates,
-    diagnostics) sees the true quantity to one rounding (~1e-16 relative) and the part below that resolution is kept in
-    `pending`, never dropped and never counted twice. The only approximation is the rounding of pending + e (relative 1e-32)."""
+    """Add an increment to a compensated pair and renormalize it.
+
+    The pair represents the mathematical sum of its two floats. The small
+    correction is rounded when the previous pending value and the new remainder are added.
+    """
     s, e = _two_sum(value, increment)
     return _two_sum(s, pending + e)
+
+
+def _accretion_velocity(velocity, pending, mass_added, momentum_added, new_mass):
+    """Apply the momentum update as a velocity increment, retaining its rounding remainder."""
+    increment = ((momentum_added - mass_added * velocity) - mass_added * pending) / new_mass
+    return _credit(velocity, pending, increment)
+
+
+def extended_sink_spectrum(k2, sigma):
+    """Gaussian filter on modes with a well-defined real continuous translation."""
+    spectrum = cp.exp(-0.5 * k2 * sigma ** 2)
+    for axis, size in enumerate(spectrum.shape):
+        if size % 2 == 0:
+            nyquist = [slice(None)] * spectrum.ndim
+            nyquist[axis] = size // 2
+            spectrum[tuple(nyquist)] = 0.0
+    return spectrum
 
 
 def _series_coefficients(n_terms=10):
@@ -218,10 +236,10 @@ class SinkNBody(NBody):
 
         smooth_force: if True the force from the environment (psi, particles, gas) is smoothed before the sink feels it
         with the Gaussians of the sink potential: a_sink = (M_bh a_bh + M_res a_res) / M, a_bh / a_res the environment
-        acceleration convolved with the Gaussian of width softening_bh / softening_cusp (the sink is an extended body that
-        acts on and feels the environment through the same kernels). Then the momentum that the sink gains is (up to the
-        interpolation of the smoothed force to the sink position, see tests/sink/test_sink_force_balance.py) the momentum
-        that psi loses. With False the sink feels the force at a point while psi feels the smoothed sink.
+        acceleration for each Gaussian width (softening_bh / softening_cusp). The extended receiver is the discrete adjoint
+        of the Fourier-space sink source, giving instantaneous sink-wave force reciprocity up to floating-point rounding.
+        The frozen environment force during a drift window can still cause momentum error over a full time step.
+        With False the sink feels the interpolated force at a point and psi still feels the smoothed sink.
 
         reservoir_tau: reservoir -> BH time scale in simulation time units (default 10); None means 10 * simulation.h.
         Arrays are copied, shapes and values are validated (see _float_array)."""
@@ -274,14 +292,15 @@ class SinkNBody(NBody):
         kernel K_c = rho_c / m_c on the SAME grid and the same spectral force grids: in k-space
         a_c = Re[(1/N_cells) sum_k g_c(k) exp(-ik x_s) conj(F_env,k)]. With this receiver the momentum that psi gains from the sink
         is minus what the sink gains from psi to rounding for any sub-cell position (the antisymmetry of the spectral gradient and
-        the symmetry of the Green function carry over; Nyquist modes are treated identically on both sides by the real part).
+        the symmetry of the Green function carry over). Both sides omit even-grid Nyquist planes, whose real grid derivative
+        would otherwise disagree with the derivative of the translated source energy.
         The sink is an extended body: a = (M_bh a_bh + M_res a_res) / M."""
         kx, ky, kz = self.simulation.k_space
         k2 = kx * kx + ky * ky + kz * kz
         eps_bh, eps_res = float(self.softening_bh), float(self.softening_cusp)
         need_res = eps_res != eps_bh and bool(cp.any(self.mass_res > 0.0))
-        g_bh = cp.exp(-0.5 * k2 * eps_bh ** 2)
-        g_res = cp.exp(-0.5 * k2 * eps_res ** 2) if need_res else None
+        g_bh = extended_sink_spectrum(k2, eps_bh)
+        g_res = extended_sink_spectrum(k2, eps_res) if need_res else None
         low = [float(b[0]) for b in self.simulation.boundaries]
         positions = cp.asnumpy(self.positions)
         n_cells = float(self._force_spectra[0].size)
@@ -343,8 +362,8 @@ class SinkNBody(NBody):
         reservoir part width softening_cusp). With smooth_force the receivers are extended too: component a of sink i
         feels component b of sink j with the effective width s_ab^2 = e_a^2 + e_b^2, weighted by m_a,i / m_i; then the force
         is minus the gradient of potential_energy_analytic and the pair forces obey Newton's third law exactly (s_ab is
-        symmetric). Without smooth_force the receiver is a point; the force is the gradient of the energy that Diagnostics
-        logs, but for unequal source profiles the pair forces are NOT equal and opposite. The distance is the periodic
+        symmetric). Without smooth_force the receiver is a point. The pair forces are nonreciprocal for unequal source profiles
+        and cannot both be gradients of the same pair energy. The distance is the periodic
         minimum image; the mean-density term -(4 pi / 3) G m r / V of the periodic Poisson solver is added as an
         approximation of the periodic images (no Ewald sum; its accuracy: tests/sink/test_sink_pair_periodic.py)."""
         G = float(self.simulation.G)
@@ -395,15 +414,24 @@ class SinkNBody(NBody):
                                  float(self.softening_bh), float(self.softening_cusp), self.smooth_force)
 
     def deposit_to_grid_smoothed(self):
-        """CIC deposit of the sink masses convolved with the sink Gaussians (BH part width softening_bh, reservoir
-        part width softening_cusp): the density the sink acts with when it is an extended body (smooth_force).
-        Used by Diagnostics, so that the logged sink-sink and sink-psi energies use the same kernel as the forces."""
+        """Density of the sinks as extended bodies (smooth_force): the periodic Gaussians of the analytic sink potential
+        (BH part width softening_bh, reservoir part width softening_cusp) evaluated in Fourier space at the exact sink position,
+        rho = Re F^-1[(m / dV) g(k) exp(-i k (x_s - x_low))], including the zero mode. This is the SAME source operator as
+        Evolution._compute_sink_potential_analytic_kspace (no CIC window), so sum(rho_sink phi_w) dV equals sum(rho_w phi_sink) dV
+        at any sub-cell position. Used by Diagnostics for the logged sink-psi energy."""
         kx, ky, kz = self.simulation.k_space
         k2 = kx * kx + ky * ky + kz * kz
-        rho = cp.zeros((self.simulation.N,) * self.simulation.dim, dtype=cp.float64)
-        for masses, eps in ((self.mass_bh, self.softening_bh), (self.mass_res, self.softening_cusp)):
-            rho += cp.fft.ifftn(cp.fft.fftn(self.deposit_to_grid(masses)) * cp.exp(-0.5 * k2 * float(eps) ** 2)).real
-        return rho
+        low = [float(b[0]) for b in self.simulation.boundaries]
+        dV = float(self.simulation.dV)
+        rho_k = cp.zeros(k2.shape, dtype=cp.complex128)
+        gaussians = [(cp.asnumpy(self.mass_bh), extended_sink_spectrum(k2, float(self.softening_bh))),
+                     (cp.asnumpy(self.mass_res), extended_sink_spectrum(k2, float(self.softening_cusp)))]
+        for s, pos in enumerate(cp.asnumpy(self.positions)):
+            phase = cp.exp(-1j * (kx * (pos[0] - low[0]) + ky * (pos[1] - low[1]) + kz * (pos[2] - low[2])))
+            for masses, g in gaussians:
+                if masses[s] != 0.0:
+                    rho_k += (masses[s] / dV) * phase * g
+        return cp.fft.ifftn(rho_k).real.astype(cp.float64)
 
     def deposit_to_grid(self, masses=None):
         """Deposit sink masses (default: all of them) to grid using CIC."""
@@ -491,6 +519,7 @@ class SinkNBody(NBody):
         if self.N == 0:
             return 0
 
+        self._ensure_pending()
         total_accreted = 0
         self.E_diss_kin_last = 0.0
         dE_diss_total = 0.0
@@ -531,19 +560,23 @@ class SinkNBody(NBody):
                     continue
                 vels_this_sink = accreted_vels[particles_for_this_sink]
 
-                M_old = self.masses[sink_idx]
-                V_old = self.velocities[sink_idx]
+                M_old = self.masses[sink_idx] + self.mass_bh_pending[sink_idx] + self.mass_res_pending[sink_idx]
+                V_old = self.velocities[sink_idx] + self.velocity_pending[sink_idx]
                 accreted_mass = m_p * n_for_sink
-                M_new = M_old + accreted_mass
-                V_new = (M_old * V_old + cp.sum(vels_this_sink * m_p, axis=0)) / M_new
+                mass_res, pending_res = _credit(self.mass_res[sink_idx], self.mass_res_pending[sink_idx], accreted_mass)
+                M_new = self.mass_bh[sink_idx] + mass_res + self.mass_bh_pending[sink_idx] + pending_res
+                velocity, pending_velocity = _accretion_velocity(
+                    self.velocities[sink_idx], self.velocity_pending[sink_idx], accreted_mass,
+                    cp.sum(vels_this_sink * m_p, axis=0), M_new)
+                V_new = velocity + pending_velocity
 
                 K_before = 0.5 * M_old * cp.sum(V_old * V_old) + 0.5 * m_p * cp.sum(vels_this_sink * vels_this_sink)
                 K_after = 0.5 * M_new * cp.sum(V_new * V_new)
                 dE_diss_total += float(K_before - K_after)
 
-                self.mass_res[sink_idx] += accreted_mass
+                self.mass_res[sink_idx], self.mass_res_pending[sink_idx] = mass_res, pending_res
                 self.masses[sink_idx] = self.mass_bh[sink_idx] + self.mass_res[sink_idx]
-                self.velocities[sink_idx] = V_new
+                self.velocities[sink_idx], self.velocity_pending[sink_idx] = velocity, pending_velocity
 
                 self.total_accreted_mass += accreted_mass
                 self.accretion_history.append((int(sink_idx), float(accreted_mass)))
@@ -732,15 +765,24 @@ class SinkNBody(NBody):
         cells, inverse = cp.unique(flat_all, return_inverse=True)
         inverse = inverse.reshape(-1)
         total_request = cp.bincount(inverse, weights=request_all, minlength=cells.size)
+        if not bool(cp.all(cp.isfinite(total_request))):
+            raise ValueError("accrete_from_gas: the summed request of several sinks overflows double precision in a cell; nothing was "
+                             "changed, use a smaller dt")
         rho_cells = rho_flat[cells]
         available = cp.maximum(rho_cells - rho_floor, 0.0) * cellV
-        cell_removed = cp.minimum(total_request, available)             # mass leaving each cell (at most what is there)
-        share = cp.where(total_request > 0.0, cell_removed / cp.where(total_request > 0.0, total_request, 1.0), 0.0)
-        allocation = request_all * share[inverse]                         # sink x corner mass actually transferred
+        # Stage the new density in its storage dtype, then allocate only the represented loss.
+        requested_removal = cp.minimum(total_request, available)
+        drained = (available > 0.0) & (total_request >= available)
+        rho_new_cells = cp.where(drained, rho_floor, rho_cells - requested_removal / cellV).astype(rho.dtype)
+        cell_removed = (rho_cells.astype(cp.float64) - rho_new_cells.astype(cp.float64)) * cellV
+        request_fraction = request_all / cp.where(total_request > 0.0, total_request, 1.0)[inverse]
+        allocation = cell_removed[inverse] * request_fraction
 
         dM = cp.bincount(sink_all, weights=allocation, minlength=self.N)
         total_dm = float(cp.sum(dM))
-        if not total_dm > 0.0:
+        if not np.isfinite(total_dm):
+            raise ValueError("accrete_from_gas: the mass transfer is not finite")
+        if total_dm == 0.0:
             return 0.0
 
         dP = cp.zeros((self.N, 3), dtype=cp.float64)
@@ -751,38 +793,58 @@ class SinkNBody(NBody):
                     v_flat = cp.ascontiguousarray(v).reshape(-1)
                     dP[:, d] = cp.bincount(sink_all, weights=allocation * v_flat[flat_all], minlength=self.N)
 
-        # --- apply once to the gas: rho, and E scaled like rho in the touched cells (velocity and specific energy stay) ---
-        drained = (available > 0.0) & (total_request >= available)       # a drained cell goes exactly to the floor (no rounding below it)
-        rho_new_cells = cp.where(drained, rho_floor, rho_cells - cell_removed / cellV)
-        positive = rho_cells > 0.0
+        # Stage energy changes as well. Contiguous arrays may alias the input, so write to them only at the commit.
+        E_flat = None
         removed_energy = 0.0
         if hasattr(gas_system, "E"):
             E_flat = cp.ascontiguousarray(gas_system.E).reshape(-1)
             E_cells = E_flat[cells]
+            positive = rho_cells > 0.0
             ratio = cp.where(positive, rho_new_cells / cp.where(positive, rho_cells, 1.0), 1.0)
-            removed_energy = float(cp.sum(E_cells * (1.0 - ratio) * positive))           # energy of the removed mass
-            E_flat[cells] = E_cells * ratio
+            new_energy = (E_cells * ratio).astype(E_flat.dtype)
+            removed_energy = float(cp.sum(E_cells - new_energy)) * cellV
+
+        bh, res = self.mass_bh, self.mass_res
+        bh_p = getattr(self, "mass_bh_pending", cp.zeros_like(bh))
+        res_p = getattr(self, "mass_res_pending", cp.zeros_like(res))
+        velocities = self.velocities
+        v_p = getattr(self, "velocity_pending", cp.zeros_like(velocities))
+        M_old = self.masses + bh_p + res_p
+        V_old = velocities + v_p
+        if use_reservoir:
+            res, res_p = _credit(res, res_p, dM)
+        else:
+            bh, bh_p = _credit(bh, bh_p, dM)
+        new_masses = bh + res
+        M_new = new_masses + bh_p + res_p
+        if conserve_momentum:
+            v_new, v_p_new = _accretion_velocity(velocities, v_p, dM[:, None], dP, M_new[:, None])
+            active = (dM > 0.0)[:, None]
+            velocities = cp.where(active, v_new, velocities)
+            v_p = cp.where(active, v_p_new, v_p)
+        V_new = velocities + v_p
+        dK_sink = 0.5 * float(cp.sum(M_new * cp.sum(V_new ** 2, axis=1))
+                              - cp.sum(M_old * cp.sum(V_old ** 2, axis=1)))
+        dE_diss = removed_energy - dK_sink
+        new_ledger = self.E_diss_kin_total + dE_diss
+        new_total = self.total_accreted_mass + total_dm
+        arrays = (dP, rho_new_cells, bh, res, bh_p, res_p, new_masses, velocities, v_p)
+        if (not all(bool(cp.all(cp.isfinite(a))) for a in arrays) or
+                not np.isfinite(new_ledger) or not np.isfinite(new_total)):
+            raise ValueError("accrete_from_gas: the proposed mass, momentum or energy transfer is not finite")
+
+        if E_flat is not None:
+            E_flat[cells] = new_energy
             gas_system.E = E_flat.reshape(gas_system.E.shape)
         rho_flat[cells] = rho_new_cells
         gas_system.rho = rho_flat.reshape(rho.shape)
-
-        # --- update the sinks (mass + momentum) and the energy bookkeeping ---
-        M_old = self.masses.copy()
-        V_old = self.velocities.copy()
-        if use_reservoir:
-            self.mass_res = self.mass_res + dM
-        else:
-            self.mass_bh = self.mass_bh + dM
-        self.masses = self.mass_bh + self.mass_res
-        if conserve_momentum:
-            self.velocities = (M_old[:, None] * V_old + dP) / self.masses[:, None]
-        dK_sink = 0.5 * float(cp.sum(self.masses * cp.sum(self.velocities ** 2, axis=1))
-                              - cp.sum(M_old * cp.sum(V_old ** 2, axis=1)))
-        dE_diss = removed_energy * cellV - dK_sink
+        self.mass_bh, self.mass_bh_pending = bh, bh_p
+        self.mass_res, self.mass_res_pending = res, res_p
+        self.masses = new_masses
+        self.velocities, self.velocity_pending = velocities, v_p
         self.E_diss_kin_last = float(dE_diss)
-        self.E_diss_kin_total += float(dE_diss)
-
-        self.total_accreted_mass += total_dm
+        self.E_diss_kin_total = new_ledger
+        self.total_accreted_mass = new_total
         self.accretion_history.append(("gas_bondi", float(dt), total_dm))
         return total_dm
 
@@ -807,9 +869,9 @@ class SinkNBody(NBody):
                 self.__dict__[name] = cp.zeros_like(like)
 
     def pending_mass_total(self):
-        self._ensure_pending()
         """Sum of the compensated residuals of BH and reservoir masses (see _credit): the part of the credited mass that is
         below the floating-point resolution of mass_bh / mass_res. The exact total sink mass is masses.sum() + this."""
+        self._ensure_pending()
         return float(cp.sum(self.mass_bh_pending) + cp.sum(self.mass_res_pending))
 
     def _check_uldm_state(self):
@@ -1011,8 +1073,9 @@ class SinkNBody(NBody):
             else:
                 new_bh, new_bh_p = _credit(self.mass_bh, self.mass_bh_pending, dM)
             new_masses = new_bh + new_res
-            dv = (dP - dM[:, None] * self.velocities) / new_masses[:, None] + self.velocity_pending
-            new_v, new_v_p = _two_sum(self.velocities, dv)
+            total_mass = new_masses + new_bh_p + new_res_p
+            new_v, new_v_p = _accretion_velocity(
+                self.velocities, self.velocity_pending, dM[:, None], dP, total_mass[:, None])
             if not all(bool(cp.all(cp.isfinite(a))) for a in (new_bh, new_res, new_masses, new_v, new_bh_p, new_res_p, new_v_p)):
                 raise ValueError("accrete_from_uldm: the proposed sink state is not finite")
         else:
@@ -1106,14 +1169,14 @@ class SinkNBody(NBody):
         return 0.5 * (self.masses * v2).sum()
 
 
-    def drain_reservoir(self, dt):
+    def drain_reservoir(self, dt, *, report_transfer=False):
         """Move mass from the reservoir to the BH, exponentially: the fraction -expm1(-dt / tau) per call (all of it for
         tau = 0 and dt > 0). dt must be finite and >= 0, checked before the state changes; dt = 0 moves nothing (also for
         tau = 0). The total mass does not change. The change of the logged gravitational energy that follows from moving mass
-        between the two Gaussians is not booked in E_diss (see the energy audit in the module report)."""
+        between the two Gaussians is not booked in E_diss. With report_transfer, return the mass transferred."""
         dt = _check_dt(dt, "drain_reservoir")
         if self.N == 0 or dt == 0.0:
-            return
+            return 0.0 if report_transfer else None
 
         self._ensure_pending()
         tau = self.reservoir_tau
@@ -1131,6 +1194,8 @@ class SinkNBody(NBody):
         self.mass_res, self.mass_res_pending = new_res, new_res_p
         self.mass_bh, self.mass_bh_pending = new_bh, new_bh_p
         self.masses = self.mass_bh + self.mass_res
+        if report_transfer:
+            return float(cp.sum(dM) + cp.sum(dMp))
 
 
     def merge_close_sinks(
@@ -1281,12 +1346,12 @@ class SinkNBody(NBody):
             # displacement, so a pair across the box edge merges at the edge, not in the middle of the box
             pos[i] = pos[i] + (m2 / mnew) * min_image(pos[j] - pos[i])
             pos[i] = lower + np.mod(pos[i] - lower, L)
-            vel[i] = (m1 * (vel[i] + vpend[i]) + m2 * (vel[j] + vpend[j])) / mnew      # the compensated residuals go into the momentum
-            vpend[i] = 0.0
-            mbh[i] = mbh[i] + mbh[j]
-            mres[i] = mres[i] + mres[j]
-            pbh[i] = pbh[i] + pbh[j]                                                    # pending masses are summed, not dropped
-            pres[i] = pres[i] + pres[j]
+            m1x, m2x = m1 + pbh[i] + pres[i], m2 + pbh[j] + pres[j]
+            w1, w2 = m1x / (m1x + m2x), m2x / (m1x + m2x)
+            vel[i], vpend[i] = _credit(vel[i], w1 * vpend[i] + w2 * vpend[j], w2 * (vel[j] - vel[i]))
+            for big, pend in ((mbh, pbh), (mres, pres)):                                # compensated sum: the rounding is kept
+                s, e = _two_sum(big[i], big[j])
+                big[i], pend[i] = _two_sum(s, pend[i] + pend[j] + e)
 
             pos = np.delete(pos, j, axis=0)
             vel = np.delete(vel, j, axis=0)

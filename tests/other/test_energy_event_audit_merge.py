@@ -35,6 +35,7 @@ import cupy as cp
 import numpy as np
 
 from resources.Classes.Nbody_classes.Baryonic_N_body import Baryons
+from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
 from resources.Classes.Simulation_Class import Simulation_Class
 
 BOX, N_GRID = 10.0, 32
@@ -66,6 +67,32 @@ def build(audit, tmp, static=None):
         sim.initialize_simulation()
         sim.evolution.scribe.snapshot_directory = tmp                 # evolve() sets it; the call below does not go through evolve
     return sim
+
+
+def check_cooling_restart(tmp):
+    with contextlib.redirect_stdout(io.StringIO()):
+        sim = Simulation_Class(dim=3, boundaries=[(-5, 5)] * 3, N=8, total_time=0.004, h=0.001,
+                               use_gravity=False, output_root=tmp)
+        gas = NBodyGas(sim, rho=cp.full((8,) * 3, 10.0), cs=1.0, tcool=0.1)
+        sim.add_baryons(gas)
+        sim.audit_energy_events = True
+        sim.evolve(save_every=2, diagnostics_every=2)
+        checkpoint = Path(sim.snapshot_directory) / "checkpoints" / "step_00000002"
+        resumed_output = Path(tmp) / "resumed_cooling"
+        resumed = Simulation_Class.from_checkpoint(checkpoint, output_directory=resumed_output)
+        resumed.audit_energy_events = True
+        gas_r = resumed.baryonic_matter[0]
+        radiated_before = gas_r.E_radiated
+        resumed.resume()
+    with (resumed_output / "energy_events.csv").open(newline="") as handle:
+        rows = list(csv.DictReader(handle))
+    assert [r["event"] for r in rows] == ["audit_restart", "between_events"]
+    assert int(rows[0]["step"]) == 2 and int(rows[1]["step"]) == 4
+    radiated = float(rows[1]["dE_gas_radiated"])
+    assert radiated > 0.0 and abs(radiated - (gas_r.E_radiated - radiated_before)) < 1e-10
+    assert abs(float(rows[1]["dE_mech"]) + radiated) < 1e-10
+    assert float(rows[1]["dE_ledger"]) == float(rows[1]["dE_gas_guard"]) == 0.0
+    print(f"PASS: the first interval after restart records {radiated:.6e} of gas cooling alongside the residual")
 
 
 def main():
@@ -149,7 +176,7 @@ def main():
             evo_o = sim_o.evolution
             evo_o._audit_step = 0
             columns = list(evo_o.AUDIT_COLUMNS)
-            old_header = [c for c in columns if c != "dW_static"]
+            old_header = [c for c in columns if c not in ("dW_static", "dE_gas_radiated", "dE_gas_guard")]
             old_path = Path(tmp_old) / "energy_events.csv"
             old_bytes = (",".join(old_header) + "\n" + ",".join(["1"] * len(old_header)) + "\n").encode()
             old_path.write_bytes(old_bytes)
@@ -167,6 +194,7 @@ def main():
             print(f"7 old-header file untouched ({len(old_header)} columns); new rows in {new_path.name} ({len(columns)} columns), later rows appended there")
         finally:
             shutil.rmtree(tmp_old, ignore_errors=True)
+        check_cooling_restart(tmp)
         print("PASS: formation and the merger that follows it are two audit rows that add up to the combined change")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

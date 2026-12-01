@@ -1,6 +1,6 @@
 import cupy as cp
 import numpy as np
-from resources.Classes.Nbody_classes.Sink_N_Body import check_and_create_sinks, SinkNBody
+from resources.Classes.Nbody_classes.Sink_N_Body import check_and_create_sinks, extended_sink_spectrum, SinkNBody
 from resources.Classes.Nbody_classes.NBody import NBody
 from resources.Classes.Nbody_classes.NBodyGas import NBodyGas
 from resources.Classes.Scribe_Class import Scribe
@@ -64,7 +64,7 @@ class Evolution_Class:
         self.sink_check_interval = 1
         self.sink_source = 'both'  #  'baryons', 'gas', or 'both'
         self._sink_k_cache = None  # (k2, k, mask0): fixed by the grid
-        self._sink_soft_cache = {}  # Gaussian smoothing factors by softening length
+        self._sink_soft_cache = {}  # Gaussian smoothing factors by width and receiver mode
         self._sponge_k2 = None  # |k|^2 on the grid, for the sponge energy bookkeeping
 
         self._last_checkpoint_step = None
@@ -191,6 +191,11 @@ class Evolution_Class:
                 print("no wave functions detected")
         else:
             total_density = self._compute_total_density(wave_functions)
+            if getattr(self.simulation, "audit_energy_events", False):
+                self._audit_last_sample = None
+                self._audit_sample(self.diagnostics.compute_energy(wave_functions, total_density), start_step * self.h)
+                self._audit_write(dict(step=start_step, order=0, event="audit_restart",
+                                       ledger_kind="new audit interval starts at the checkpoint state"))
             if self.simulation.dim == 3:
                 max_loc = self._density_max_location(total_density)
 
@@ -941,7 +946,7 @@ class Evolution_Class:
         merge_interval = self.simulation._sink_cfg.get("merge_interval", 10)
         if (step % merge_interval) == 0 and self.sink_system.N > 1:
             n_merge, dE = self._audit_event("merging_after_formation", lambda: self.sink_system.merge_close_sinks(
-                r_merge_cells=merge_cells, bound_check=True, v_factor=1.0), wave_functions)
+                r_merge_cells=merge_cells, bound_check=True, v_factor=1.0), wave_functions, changed=lambda result: result[0])
             if n_merge > 0:
                 print(f"  [SINK MERGE] merged {n_merge} pairs, dE_diss={dE:.3e}")
 
@@ -990,6 +995,8 @@ class Evolution_Class:
                 n_merged, dE = system.merge_close_sinks(r_merge=r_merge)
                 if n_merged:
                     print(f"  [SINK MERGE] merged {n_merged} pair(s), {system.N} sink(s) left, E_diss = {dE:.3e}")
+                return n_merged
+        return 0
 
     def _perform_sink_accretion(self, wave_functions=None):
         """
@@ -1071,18 +1078,21 @@ class Evolution_Class:
         if getattr(self.simulation, "sink_accretion_uldm", False) and wave_functions:
             def absorb():
                 e_before = self._grid_energy(wave_functions)
-                self.sink_system.accrete_from_uldm(wave_functions, dt=self.h)
+                absorbed = self.sink_system.accrete_from_uldm(wave_functions, dt=self.h)
                 self.sink_system.E_diss_uldm_total += e_before - self._grid_energy(wave_functions)   # booked as dissipated
+                return absorbed
 
             self._audit_event("uldm_absorption", absorb, wave_functions, ledger_kind="measured_prepost_diagnostic_change")
 
         # Drain reservoir (common for all sources)
-        self._audit_event("reservoir_drain", lambda: self.sink_system.drain_reservoir(self.h), wave_functions)
+        audit = getattr(self.simulation, "audit_energy_events", False)
+        self._audit_event("reservoir_drain", lambda: self.sink_system.drain_reservoir(self.h, report_transfer=audit), wave_functions)
 
     # ---- optional per-event energy audit (sim.audit_energy_events = True; default off, nothing is computed or written then) ----
     AUDIT_COLUMNS = ["step", "order", "event", "ledger_kind", "dN_particles", "dM_particles", "dM_gas", "dM_bh", "dM_res", "dM_pending",
                      "dM_psi", "dK_sink", "dK_nonsink_baryons", "dK_waves", "dW_grid_self", "dW_sink_self", "dW_cross", "dW_static", "dU_iso",
-                     "dE_mech", "dE_ledger", "sum", "dL_form", "dL_kin", "dL_merge", "dL_uldm", "dL_sponge"]
+                     "dE_mech", "dE_ledger", "sum", "dL_form", "dL_kin", "dL_merge", "dL_uldm", "dL_sponge",
+                     "dE_gas_radiated", "dE_gas_guard"]
 
     def _audit_snapshot(self, wave_functions):
         """Mechanical energy (K + W + U_iso with W = grid self + sink self + cross + static, split into its parts), masses and ledger entries
@@ -1107,18 +1117,6 @@ class Evolution_Class:
                     W_grid_self=W_grid, W_sink_self=W_sink_self, W_cross=W_cross, W_static=float(values["W_static"]), U_iso=float(values["U_iso"]),
                     L_form=led("E_diss_formation_total"), L_kin=led("E_diss_kin_total"), L_merge=led("E_diss_merge_total"),
                     L_uldm=led("E_diss_uldm_total"), L_sponge=float(getattr(self.simulation, "E_diss_sponge_total", 0.0)))
-
-    def _audit_signature(self):
-        """Cheap fingerprint of everything an event can change (masses, counts, sink velocities, ledger); equal = the call did nothing."""
-        sink = self.sink_system
-        has = sink is not None and sink.N > 0
-        parts = tuple(b.N for b in self.simulation.baryonic_matter if not isinstance(b, SinkNBody) and not self._is_gas_system(b) and isinstance(b, NBody))
-        gas = tuple(float(cp.sum(b.rho)) for b in self.simulation.baryonic_matter if self._is_gas_system(b))
-        if not has:
-            return (parts, gas, 0)
-        extra = tuple(float(cp.sum(getattr(sink, n))) for n in ("mass_bh", "mass_res", "mass_bh_pending", "mass_res_pending") if hasattr(sink, n))
-        return (parts, gas, sink.N, extra, float(cp.sum(cp.abs(sink.velocities))), float(sink.total_accreted_mass),
-                float(sink.E_diss_formation_total), float(sink.E_diss_kin_total), float(sink.E_diss_merge_total), float(sink.E_diss_uldm_total))
 
     def _audit_path(self):
         """energy_events.csv, or energy_events_2.csv, _3, ... when the existing file has another header (a resumed run whose file was
@@ -1149,18 +1147,17 @@ class Evolution_Class:
                 writer.writerow(self.AUDIT_COLUMNS)
             writer.writerow([format(row.get(c, ""), ".17g") if isinstance(row.get(c, ""), float) else row.get(c, "") for c in self.AUDIT_COLUMNS])
 
-    def _audit_event(self, label, call, wave_functions=None, ledger_kind="modeled", active=True):
-        """Run call() and, when the audit is on and the call changed anything, append one row to energy_events.csv: the signed change
+    def _audit_event(self, label, call, wave_functions=None, ledger_kind="modeled", changed=bool):
+        """Run call() and log a row if its result indicates a transfer, formation or merger: the signed change
         of every mechanical-energy part and of every ledger entry caused by this call (dE_mech, dE_ledger and their sum). Physics and
         the ledger are untouched; the energy change of time stepping between the events is not here (see _audit_sample)."""
-        if not active or not getattr(self.simulation, "audit_energy_events", False):
+        if not getattr(self.simulation, "audit_energy_events", False):
             return call()
         before = getattr(self, "_audit_cache", None)
         if before is None:
             before = self._audit_snapshot(wave_functions)
-        signature = self._audit_signature()
         result = call()
-        if self._audit_signature() == signature:
+        if not changed(result):
             self._audit_cache = before
             return result
         after = self._audit_snapshot(wave_functions)
@@ -1170,6 +1167,11 @@ class Evolution_Class:
                ("dK_nonsink_baryons", "K_nonsink_baryons"), ("dK_waves", "K_waves"), ("dW_grid_self", "W_grid_self"),
                ("dW_sink_self", "W_sink_self"), ("dW_cross", "W_cross"), ("dW_static", "W_static"), ("dU_iso", "U_iso"), ("dL_form", "L_form"), ("dL_kin", "L_kin"),
                ("dL_merge", "L_merge"), ("dL_uldm", "L_uldm"), ("dL_sponge", "L_sponge"))}
+        # These transfers already measure a cellwise loss, which can disappear in a difference of global totals.
+        if label == "capture_gas":
+            row["dM_gas"] = -float(result)
+        if label == "uldm_absorption":
+            row["dM_psi"] = -self.sink_system.uldm_last_report["dM_field"]
         row["dE_mech"] = sum(row[c] for c in ("dK_sink", "dK_nonsink_baryons", "dK_waves", "dW_grid_self", "dW_sink_self", "dW_cross", "dW_static", "dU_iso"))
         row["dE_ledger"] = sum(row[c] for c in ("dL_form", "dL_kin", "dL_merge", "dL_uldm", "dL_sponge"))
         row["sum"] = row["dE_mech"] + row["dE_ledger"]
@@ -1182,16 +1184,20 @@ class Evolution_Class:
 
     def _audit_sample(self, values, current_time):
         """At every logged energy sample: the change of K + W + U_iso and of E_diss since the previous sample that the logged events
-        do not account for (row "between_events"). It is a residual: time stepping, rounding and any change a call made that the
-        fingerprint did not see; its sources are not separated."""
+        do not account for (row "between_events"). Report known sponge and gas terms alongside the residual without adjusting it."""
         mech, ledger = float(values["K_total"] + values["W"] + values["U_iso"]), float(values["E_diss"])
+        gas = [b for b in self.simulation.baryonic_matter if self._is_gas_system(b)]
+        sponge = float(getattr(self.simulation, "E_diss_sponge_total", 0.0))
+        radiated = sum(float(b.E_radiated) for b in gas)
+        guard = sum(float(b.E_guard_injected) for b in gas)
         last = getattr(self, "_audit_last_sample", None)
         acc = getattr(self, "_audit_acc", (0.0, 0.0))
-        self._audit_last_sample, self._audit_acc = (mech, ledger), (0.0, 0.0)
+        self._audit_last_sample, self._audit_acc = (mech, ledger, sponge, radiated, guard), (0.0, 0.0)
         if last is None:
             return
         row = dict(step=int(round(current_time / self.h)), order=0, event="between_events", ledger_kind="residual since the previous energy sample",
-                   dE_mech=mech - last[0] - acc[0], dE_ledger=ledger - last[1] - acc[1])
+                   dE_mech=mech - last[0] - acc[0], dE_ledger=ledger - last[1] - acc[1],
+                   dL_sponge=sponge - last[2], dE_gas_radiated=radiated - last[3], dE_gas_guard=guard - last[4])
         row["sum"] = row["dE_mech"] + row["dE_ledger"]
         self._audit_write(row)
 
@@ -1236,13 +1242,14 @@ class Evolution_Class:
             eps_cusp = float(
                 getattr(sink_sys, "softening_cusp", getattr(sink_sys, "capture_radius", 3.0 * min(self.simulation.dx))))
 
-            #soft_bh = 1e-6
-            #soft_cusp = 1
+            extended = getattr(sink_sys, "smooth_force", False)
             for eps in (eps_bh, eps_cusp):
-                if eps not in self._sink_soft_cache:
-                    self._sink_soft_cache[eps] = cp.exp(-0.5 * (k * eps) ** 2)
-            soft_bh = self._sink_soft_cache[eps_bh]
-            soft_cusp = self._sink_soft_cache[eps_cusp]
+                key = (eps, extended)
+                if key not in self._sink_soft_cache:
+                    self._sink_soft_cache[key] = (extended_sink_spectrum(k2, eps) if extended
+                                                  else cp.exp(-0.5 * (k * eps) ** 2))
+            soft_bh = self._sink_soft_cache[eps_bh, extended]
+            soft_cusp = self._sink_soft_cache[eps_cusp, extended]
 
             for mbh, mres, pos in zip(cp.asnumpy(sink_sys.mass_bh),
                                       cp.asnumpy(sink_sys.mass_res),

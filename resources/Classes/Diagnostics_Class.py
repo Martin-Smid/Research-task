@@ -29,9 +29,10 @@ class Diagnostics:
         change of kinetic + analytic sink-sink potential energy. ULDM absorption: the whole change of K + W + U_iso (includes the
         kinetic energy of the sinks and the gravitational energy of the moved mass), so E_tot_cons is conserved across it by
         construction and is not a test of energy conservation of the absorption; the booked value may be negative.
-        NOT booked: the change of gravitational self- and cross-energy when mass moves between the Gaussian components of a sink or
-        between the grid and a sink (reservoir draining, gas / particle capture, formation, merging), so E_tot_cons shows jumps at those
-        events and is exactly conserved only where the omitted terms vanish."""
+        Reservoir draining, gas / particle capture and formation leave their gravitational energy changes outside the ledger.
+        Merging books the analytic gravitational energy change within the sink system. Its changes in interaction with the grid and
+        the static potential remain outside the ledger. Gas cooling and energy-floor injection have their own gas counters.
+        E_tot_cons can therefore jump at these events and drift between them."""
         K_flow, U_quantum, K_baryons = self._compute_kinetic_energy(wave_functions)
         K_total = K_flow + U_quantum + K_baryons
 
@@ -82,8 +83,8 @@ class Diagnostics:
             # sinks deposited on grid (for energy integrals)
             rho_s = cp.zeros_like(rho_w)
             for sys in sink_systems:
-                # a Gaussian-extended sink (smooth_force) acts with its smoothed density, so the sink-sink energy
-                # uses s^2 = 2 eps^2 and the sink-psi term the filtered potential, as the forces do
+                # The extended density matches the Fourier source for the grid-sink term.
+                # The analytic sink-sink term below uses the convolution of the two Gaussian profiles.
                 if getattr(sys, "smooth_force", False):
                     rho_s += sys.deposit_to_grid_smoothed()
                 else:

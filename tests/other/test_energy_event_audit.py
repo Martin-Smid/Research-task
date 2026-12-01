@@ -117,6 +117,7 @@ def main():
         uldm = events["uldm_absorption"]
         assert all(r["ledger_kind"] == "measured_prepost_diagnostic_change" for r in uldm)
         assert all(abs(f(r, "sum")) <= TOLERANCE * scale for r in uldm)
+        assert all(f(r, "dM_psi") < 0.0 for r in uldm), "the audit missed a represented field loss"
         print(f"4 ULDM absorption: {len(uldm)} rows labelled '{uldm[0]['ledger_kind']}', max |sum| {max(abs(f(r, 'sum')) for r in uldm):.2e}")
         # 5
         drains = events["reservoir_drain"]

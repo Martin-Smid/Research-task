@@ -54,6 +54,9 @@ from test_sponge_multiplicity import main as test_sponge_multiplicity
 from test_energy_event_audit import main as test_energy_event_audit
 from test_energy_event_audit_merge import main as test_energy_event_audit_merge
 from test_sink_gas_accretion_invalid import main as test_sink_gas_accretion_invalid
+from test_sink_gas_accretion_overflow import main as test_sink_gas_accretion_overflow
+from test_sink_pending_accretion import main as test_sink_pending_accretion
+from test_sink_source_operator import main as test_sink_source_operator
 from test_sink_formation_candidates import main as test_sink_formation_candidates
 from test_sink_single_system import main as test_sink_single_system
 from test_checkpoint_sink_state import main as test_checkpoint_sink_state
@@ -122,6 +125,9 @@ def main():
         ("per-event energy audit (energy_events.csv)", test_energy_event_audit),
         ("energy audit: formation and the following merger are two rows", test_energy_event_audit_merge),
         ("gas accretion: invalid cells, overflow, vacuum", test_sink_gas_accretion_invalid),
+        ("gas accretion: aggregated and post-allocation overflow, represented loss", test_sink_gas_accretion_overflow),
+        ("sink accretion and merger preserve compensated state", test_sink_pending_accretion),
+        ("sink gravity: source operator and energy gradient", test_sink_source_operator),
         ("sink formation: a rejected candidate does not hide a valid neighbour", test_sink_formation_candidates),
         ("exactly one SinkNBody per simulation", test_sink_single_system),
         ("sink state in checkpoints: per-instance settings, pending, tracker, legacy, resume", test_checkpoint_sink_state),

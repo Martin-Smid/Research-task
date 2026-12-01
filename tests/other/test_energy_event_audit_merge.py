@@ -15,7 +15,9 @@ Checks
     4 the merging row alone is not the combined change (the intermediate snapshot separates the two operations)
     5 audit off: no file, same result (one sink of the same mass)
     6 with a static potential the rows still add up to the change that the MAIN diagnostic (compute_energy: K + W + U_iso + E_diss, W
-      including the static term) sees across the call, and the static term is its own column (dW_static, nonzero at the formation)"""
+      including the static term) sees across the call, and the static term is its own column (dW_static, nonzero at the formation)
+    7 resumed audit: an existing energy_events.csv with an OLD header (26 columns, no dW_static) is left untouched and the rows go to a
+      new file energy_events_2.csv with the current header (no shifted columns); further rows append to that new file"""
 
 from pathlib import Path
 import contextlib
@@ -140,6 +142,31 @@ def main():
             assert abs(total_rows - main_change) <= TOLERANCE * scale_s, "the rows do not add up to the change of the main diagnostic with a static potential"
         finally:
             shutil.rmtree(tmp_static, ignore_errors=True)
+        # 7 old-header file in the output directory
+        tmp_old = tempfile.mkdtemp(prefix="energy_audit_merge_old_")
+        try:
+            sim_o = build(True, tmp_old)
+            evo_o = sim_o.evolution
+            evo_o._audit_step = 0
+            columns = list(evo_o.AUDIT_COLUMNS)
+            old_header = [c for c in columns if c != "dW_static"]
+            old_path = Path(tmp_old) / "energy_events.csv"
+            old_bytes = (",".join(old_header) + "\n" + ",".join(["1"] * len(old_header)) + "\n").encode()
+            old_path.write_bytes(old_bytes)
+            with contextlib.redirect_stdout(io.StringIO()):
+                evo_o._check_and_form_sinks(0)
+            new_path = Path(tmp_old) / "energy_events_2.csv"
+            assert old_path.read_bytes() == old_bytes, "the old-header file was modified"
+            assert new_path.exists(), "no new file was started for the new header"
+            rows_o = list(csv.DictReader(open(new_path, newline="")))
+            assert list(rows_o[0].keys()) == columns and [r["event"] for r in rows_o if r["event"] != "between_events"] == ["formation", "merging_after_formation"]
+            assert all(None not in r and len(r) == len(columns) for r in rows_o), "shifted or missing columns"
+            evo_o._audit_write(dict(step=1, order=0, event="between_events", dW_static=7.0))      # a later row goes to the same new file
+            rows_after = list(csv.DictReader(open(new_path, newline="")))
+            assert len(rows_after) == len(rows_o) + 1 and float(rows_after[-1]["dW_static"]) == 7.0
+            print(f"7 old-header file untouched ({len(old_header)} columns); new rows in {new_path.name} ({len(columns)} columns), later rows appended there")
+        finally:
+            shutil.rmtree(tmp_old, ignore_errors=True)
         print("PASS: formation and the merger that follows it are two audit rows that add up to the combined change")
     finally:
         shutil.rmtree(tmp, ignore_errors=True)

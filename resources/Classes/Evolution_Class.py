@@ -1120,10 +1120,29 @@ class Evolution_Class:
         return (parts, gas, sink.N, extra, float(cp.sum(cp.abs(sink.velocities))), float(sink.total_accreted_mass),
                 float(sink.E_diss_formation_total), float(sink.E_diss_kin_total), float(sink.E_diss_merge_total), float(sink.E_diss_uldm_total))
 
+    def _audit_path(self):
+        """energy_events.csv, or energy_events_2.csv, _3, ... when the existing file has another header (a resumed run whose file was
+        written by an older column layout): an existing file is never appended to under a header that does not match its columns."""
+        import csv
+        path = getattr(self, "_audit_file", None)
+        if path is not None:
+            return path
+        directory, index = self.scribe.snapshot_directory, 1
+        while True:
+            path = os.path.join(directory, "energy_events.csv" if index == 1 else f"energy_events_{index}.csv")
+            if not os.path.exists(path) or os.path.getsize(path) == 0:
+                break
+            with open(path, newline="") as handle:
+                if next(csv.reader(handle), None) == self.AUDIT_COLUMNS:
+                    break
+            index += 1
+        self._audit_file = path
+        return path
+
     def _audit_write(self, row):
         import csv
-        path = os.path.join(self.scribe.snapshot_directory, "energy_events.csv")
-        new = not os.path.exists(path)
+        path = self._audit_path()
+        new = not os.path.exists(path) or os.path.getsize(path) == 0
         with open(path, "a", newline="") as handle:
             writer = csv.writer(handle)
             if new:

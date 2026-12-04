@@ -184,9 +184,9 @@ def write_profile(path, sol):
     phi in the convention of the code (rho = hbar_tilde^2 / G phi^2). The code rescales a file by desired_soliton_mass / (mass of the file):
     pass desired_soliton_mass equal to sol["mass"] (a factor different from 1 is exact for a free soliton but NOT with a black hole)."""
     with open(path, "w") as f:
-        f.write(f"#{sol['U0']!r} {sol['omega']!r}\n#r phi U\n")
+        f.write(f"#{float(sol['U0'])!r} {float(sol['omega'])!r}\n#r phi U\n")
         for i, (r, y, u) in enumerate(zip(sol["r"], sol["phi"], sol["U"])):
-            f.write(f"{0.0 if i == 0 else r!r} {y!r} {u!r}\n")        # the grid node at r = 0 needs a value: the code gives 0 outside the table
+            f.write(f"{0.0 if i == 0 else float(r)!r} {float(y)!r} {float(u)!r}\n")       # the grid node at r = 0 needs a value: the code gives 0 outside the table
 
 
 def selftest(path="resources/solitons/GroundState(1).dat"):

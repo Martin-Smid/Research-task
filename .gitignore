@@ -61,3 +61,6 @@ phoebe.md
 
 # MetaCentrum notes for agents (private)
 metacentrum.md
+
+# Unused legacy class (only a commented-out import remains)
+resources/Classes/Baryonic_liquid_Class.py

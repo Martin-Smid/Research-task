@@ -64,3 +64,9 @@ metacentrum.md
 
 # Unused legacy class (only a commented-out import remains)
 resources/Classes/Baryonic_liquid_Class.py
+
+# Soliton stability / convergence results (generated)
+tests/ULDM/results/
+
+# Test evidence plots (generated)
+tests/other/results/

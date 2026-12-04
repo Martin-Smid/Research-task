@@ -115,7 +115,7 @@ def main():
               f"counters and last report restored exactly")
 
         # 3 formation tracker: counters accumulate (never reach the required count), checkpoint, resume
-        formation = dict(density_threshold=1.0e5, consecutive_steps=1000, check_interval=1, source="both")
+        formation = dict(density_threshold=1.0e5, consecutive_steps=1000, check_interval=1, source="both", include_uldm=True)   # the ULDM density drives the counters (the default is False)
         sim, sink = build(tmp, steps=4, uldm=False, formation=formation)
         run_dir = run(sim)
         saved = cp.asnumpy(sim.evolution.sink_tracker.threshold_counter)

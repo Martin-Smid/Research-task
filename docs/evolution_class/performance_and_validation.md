@@ -83,7 +83,8 @@ None of the runs are evidence of convergence at production resolution.
 | Kicks and drifts of the order 4 and 6 coefficients each sum to 1; coefficient values | obtained by running `_calculate_coefficients_and_propagators` |
 | Repeated `evolve()` after a finished run: new `Evolution_Class`, new folder, half kick, energies continue ([API](api.md)) | **[run]** |
 | `use_gravity=False`: `max\|phi_grav\| = 0`, `max\|phi_sink\| = 0`, no force on a particle, `W_s_self = W_cross = 0` ([API](api.md)) | **[test: `tests/sink/test_sink_gravity_off.py`]** |
-| Runtime phase-step warning with a heavy compact sink: one warning per run with the step number; none for a light sink, without a sink or with `use_gravity=False` ([API](api.md)) | **[test: `tests/other/test_time_step_sink_runtime_warning.py`]** |
+| Runtime phase-step warning with a heavy compact sink: one warning per run with the step number; none for a light sink, without a sink or with `use_gravity=False`; the static potential counts in the estimate ([API](api.md)) | **[test: `tests/other/test_time_step_sink_runtime_warning.py`]** |
+| `use_gravity=False`: the time-centred predictor is skipped, results bitwise equal to the frozen force ([Integration](ev-time-centred)) | **[test: `tests/other/test_time_centered_force_no_gravity.py`]** |
 | `compute_energy` equals the last row of `energy.csv` ([API](api.md)) | **[run]** |
 | `compute_rotation_curves` outside the loop ([API](api.md)) | **[unverified]** |
 | Manual kick/drift loop (N = 16, 5 steps) is bitwise identical to `evolve` ([API](api.md)) | **[run]** |

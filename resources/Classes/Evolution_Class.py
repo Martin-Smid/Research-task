@@ -72,6 +72,8 @@ class Evolution_Class:
         self._phase_warned = False
 
     PHASE_CHECK_EVERY = 10             # steps between the runtime phase-step checks (one max reduction each)
+    _step = 0                          # class defaults: objects built without __init__ (tests) still work
+    _phase_warned = False
 
     def evolve(self, wave_functions, save_every=1, start_step=0, diagnostics_every=3):
         """
@@ -400,7 +402,8 @@ class Evolution_Class:
             # particles and sinks (not gas, which refreshes its own potential) can feel the force centred in the step
             centered = None
             particle_systems = [b for b in self.simulation.baryonic_matter if not self._is_gas_system(b)]
-            if getattr(self.simulation, "baryon_time_centered_force", False) and particle_systems:
+            # without gravity the fields are fixed in time (static potential only), so the end force equals the start force: no predictor
+            if getattr(self.simulation, "baryon_time_centered_force", False) and particle_systems and self.simulation.use_gravity:
                 centered = self._time_centered_forces(wave_functions, particle_systems, forces_total, forces_environment,
                                                       is_first, is_last)
                 psi_drifted = True
@@ -593,15 +596,18 @@ class Evolution_Class:
         """Fresh fields for one stage; never cached across drifts or accretion."""
         phi_gravity, phi_sink = (self.propagator.compute_gravity_potential(total_density),
                                  self._compute_sink_potential_analytic_kspace())
-        if not self._phase_warned and self._step % self.PHASE_CHECK_EVERY == 0 and self.simulation.use_gravity \
-                and any(self._is_sink_system(b) for b in (self.simulation.baryonic_matter or [])):
+        if not self._phase_warned and self._step % self.PHASE_CHECK_EVERY == 0 and getattr(self.simulation, "use_gravity", True) \
+                and hasattr(self.simulation, "_phase_step_limit") and any(self._is_sink_system(b) for b in (self.simulation.baryonic_matter or [])):
             # check_time_step_restriction sees only the initial state without the sinks: warn once when the phase step gets too large
-            phi_max = float(cp.abs(phi_gravity + phi_sink).max())
+            phi_total = phi_gravity + phi_sink
+            if getattr(self, "static_potential_field", None) is not None:
+                phi_total = phi_total + self.static_potential_field
+            phi_max = float(cp.abs(phi_total).max())
             limit = 0.5 * self.simulation._phase_step_limit(phi_max)
             if self.h > limit:
                 self._phase_warned = True
                 print(f"\nWARNING: step {self._step}: the phase step is too large with the sink potential: h = {self.h} > {limit} "
-                      f"(max|phi_sink + phi_grav| = {phi_max:.3e}); use a smaller h or a larger sink softening.")
+                      f"(max|phi_sink + phi_grav + static| = {phi_max:.3e}); use a smaller h or a larger sink softening.")
         return phi_gravity, phi_sink
 
     def _kick_all_wave_functions(self, wave_functions, total_density, is_first_step, is_last_step, time_factor_key='full'):
@@ -865,7 +871,7 @@ class Evolution_Class:
             gas_consecutive_steps=1,
             gas_check_interval=10,
             gas_r_acc_cells=2,
-            include_uldm=True,
+            include_uldm=False,
             federrath_checks=False,
             dynamic_threshold=False,
             federrath_thermal_factor=None,
@@ -875,7 +881,8 @@ class Evolution_Class:
         Enable dynamic sink formation during evolution (one criterion for particles, gas and ULDM together).
 
         A sink forms in a cell where the total density (particles and/or gas according to `source`, plus the ULDM density if
-        include_uldm) stays above the threshold for `consecutive_steps` checks. The threshold is density_threshold; if it is
+        include_uldm, default False: ULDM density then also counts in the gas that the sink consumes) stays above the threshold
+        for `consecutive_steps` checks. The threshold is density_threshold; if it is
         None, gas_density_threshold (the automatic Truelove value from Simulation_Class._resolve_sink_thresholds, or a value
         given by the user). The sink consumes the particles and the gas within gas_r_acc_cells cells (see
         check_and_create_sinks). enable_gas_sinks, gas_consecutive_steps and gas_check_interval are kept only so that old
@@ -1236,7 +1243,7 @@ class Evolution_Class:
                 if self._is_sink_system(sys):
                     sink_systems.append(sys)
 
-        if not sink_systems or not self.simulation.use_gravity:     # use_gravity=False: no gravity of the sinks either
+        if not sink_systems or not getattr(self.simulation, "use_gravity", True):     # use_gravity=False: no gravity of the sinks either
             shape = (self.simulation.N,) * self.simulation.dim
             return cp.zeros(shape, dtype=cp.float64)
 

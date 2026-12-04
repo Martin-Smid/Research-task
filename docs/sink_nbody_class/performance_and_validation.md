@@ -324,6 +324,7 @@ Kinds of check on this page: a **regression test** asserts exact or tolerance-bo
 | `test_sink_pair_kernel.py` | **PASS**, 1.3 s | the softened pair kernel (stable at small $x$, continuous at the switch), the third law, the force as the derivative of the energy |
 | `test_sink_pair_smoothed.py` | **PASS**, 0.7 s | pair force and energy of smoothed sinks use $s^2=2\epsilon^2$ (energy change over one cell: grid against analytic $3.0\times10^{-5}$) |
 | `test_sink_pair_periodic.py` | **PASS** (measurement), 1.5 s | the minimum-image plus mean-density approximation of the pair force against the periodic field of the analytic potential; asserts only the measured range ($2\times10^{-3}$ at $L/8$, $3\times10^{-2}$ at $L/4$) |
+| `test_sink_pair_gravity_off.py` | **PASS** | with `use_gravity=False` two sinks have zero pair acceleration and pair energy, do not approach each other, and drain/merge book no pair energy (non-zero with gravity on) |
 | `test_sink_binary_kepler.py` | **PASS**, 36 s (600 steps, $N_g=64$, 3 orbits of 200 steps) | a circular sink binary in the periodic box through `evolve`: separation error $2.5\times10^{-4}$, angular velocity error $3.3\times10^{-4}$, total momentum and centre of mass 0, angular momentum $2.9\times10^{-14}$; the reference acceleration is computed independently of the code |
 | `test_sink_particle_accretion.py` | **PASS**, 0.8 s | minimum image outside the box, the choice among eligible sinks, the softened binding criterion, mass, momentum, energy bookkeeping, complete removal, cache invalidation |
 | `test_sink_gas_accretion_conservation.py` | **PASS**, 2.0 s | the shared-cell allocation conserves mass and momentum of gas plus sinks |
@@ -333,7 +334,6 @@ Kinds of check on this page: a **regression test** asserts exact or tolerance-bo
 | `test_sink_reservoir_pending.py` | **PASS**, 7.2 s | `drain_reservoir` moves the represented and the pending reservoir mass exactly |
 | `test_sink_angular_momentum.py` | **PASS** | passive angular momentum of the sinks: capture, Bondi, ULDM, formation, merge against independent evaluations; checkpoint round trip |
 | `test_sink_formation_uldm_consumption.py` | **PASS** | formation consumes gas and particles only: gas below the threshold stays untouched under a ULDM peak, the excess is measured on gas + particles |
-| `test_sink_uldm_hui_shared_speed.py` | **PASS** | `"hui"`: one $v_\mathrm{eff}$ per sink for all fields, unitary mixing of the fields leaves the rate unchanged, one field unchanged, regularisation once per sink |
 | `test_sink_gas_eddington_cap.py` | **PASS** | optional Eddington cap: off = unchanged, on = at most $\Delta t\,\dot M_\mathrm{Edd}$ per sink, mass and momentum conserved, invalid use rejected |
 | `test_sink_drain_energy_ledger.py` | **PASS** | the reservoir drain books $U_\mathrm{ss}$ into `E_diss_kin_total`, $K+W+E_\mathrm{diss}$ continuous; merge regression with different softenings |
 | `test_sink_uldm_absorption_model.py` | **PASS**, 1.7 s | the numerical model of the ULDM absorption (summed rates, `expm1`, BH mass, normalised kernel, the `"hui"` closure); numerics only |

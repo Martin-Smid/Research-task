@@ -101,7 +101,7 @@ a sink forms in a cell that stays above a density threshold, and it consumes the
 |---|---|---|
 | `source` | `"both"` | `"baryons"`, `"gas"` or `"both"`: what counts in the density and is consumed |
 | `density_threshold` | `None` | Density [Msun/kpc³] above which a sink forms; overrides automatic values |
-| `include_uldm` | `True` | Add the ULDM density to the compared density |
+| `include_uldm` | `False` | Add the ULDM density to the compared density (and to the density from which the gas excess is consumed) |
 | `federrath_checks` | `False` | Require a converging, bound region |
 | `dynamic_threshold` | `False` | Recompute the Truelove threshold at every check |
 | `consecutive_steps` | `1` | Threshold must hold for this many checks |

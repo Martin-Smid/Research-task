@@ -79,7 +79,7 @@ of the step). The force is replaced by
 $(F_{t_n} + F_{\text{predicted } t_{n+1}})/2$. The predicted end force comes from a trial drift: particles and sinks drift with the start force,
 ψ drifts (its density does not depend on the baryons, so this is the real ψ drift and step 3 is skipped), the gravity fields are rebuilt from the
 new density, and the particles are put back to their saved positions and velocities. It costs one more Poisson solve and one more set of force
-FFTs per step ([Cost](ev-cost)).
+FFTs per step ([Cost](ev-cost)). With `use_gravity=False` the predictor is skipped (the fields are fixed in time, so the end force equals the start force and the result is the same).
 
 (ev-order46)=
 ## Orders 4 and 6

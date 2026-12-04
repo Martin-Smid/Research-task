@@ -35,7 +35,7 @@ None of the runs are evidence of convergence at production resolution.
 | Pure ULDM with `order_of_evolution` 4 and 6 starts and finishes ([Configuration](configuration.md)) | **[run, N = 32, 10 steps]**; accuracy **[unverified]** |
 | `output_root` stored / restored / ignored by checkpoint functions | **[test: `tests/other/test_output_root.py`]** |
 | `use_units=False` for Sod shock tube, harmonic oscillator | **[test: `tests/gas/test_gas_sod_shock_tube.py`]**; other setups **[unverified]** |
-| `use_gravity=False`: sink potential behaviour | **[unverified]** |
+| `use_gravity=False`: the analytic sink potential is zero, no force on a particle, `W_s_self = W_cross = 0` | **[test: `tests/sink/test_sink_gravity_off.py`]** |
 | Class switches saved in checkpoints and `run_config.json` | **[test: `tests/other/test_checkpoint_switches.py`]** |
 | Time-centred force (second order, about 1.7× cost) | **[test: `tests/particle/test_particle_time_centered_force.py`]** |
 | Static potential reaches particles, sink and gas; `K + W` incl. `W_static` conserved to a few per cent | **[test: `tests/other/test_static_potential_baryons.py`]** |
@@ -65,7 +65,7 @@ Run: kicked soliton leaving through the sponge. The deviation converges with `h`
 
 - Accuracy (not just "it runs") of `order_of_evolution` 4 and 6 for pure ULDM.
 - `use_units=False` beyond Sod and the harmonic oscillator; units other than kpc / Msun / Gyr / eV.
-- The sink potential with `use_gravity=False`; the physical formulation of self-interaction.
+- The physical formulation of self-interaction.
 - `get_wave_function_at_time` (only the delegation was read).
 - Whether attributes of `NBodyGas`, `SinkNBody`, `Baryons` outside the checkpoint lists fall back to harmless defaults after
   `from_checkpoint`.

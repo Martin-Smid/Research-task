@@ -32,7 +32,7 @@ Hotovo, podrobnosti v `CLAUDE.md` (Known issues a session logy):
 - **Dokumentace:** README, Sphinx v `docs/` (installation, user_guide, simulation_class, api, rotation_curves).
 
 Otevřené (ověřeno v kódu 2026-11-06):
-1. **Částice a sinky: opravitelné 2026-11-06, ale výchozí je vypnuto** (`Simulation_Class.baryon_time_centered_force`, výchozí False, ~1,7× dražší krok, jen řád 2; `_time_centered_forces` v `Evolution_Class.py`): síla je průměr ze začátku a ze zkušebního konce kroku, test dýchajícího solitonu 1,3e-3 → 2,0e-5 r0, řád 2,21. Proti P100 baselines se výsledky mění nejvýš o 5e-6 (relativně); v realistickém případu (soliton + hvězdy + sink) o ~0,1 % a chyba vůči jemnému kroku klesne jen o ~16 %, převládá jiná chyba (příčina neměřena, hypotéza: vazba ψ a částic nebo podkroky). Řády 4/6 pořád zamrzlá síla.
+1. **Částice a sinky: časově centrovaná síla je ZAPNUTÁ (výchozí True od 2026-12, dříve False)** (`Simulation_Class.baryon_time_centered_force`, ~1,7× dražší krok, jen řád 2; `_time_centered_forces` v `Evolution_Class.py`): síla je průměr ze začátku a ze zkušebního konce kroku, test dýchajícího solitonu 1,3e-3 → 2,0e-5 r0, řád 2,21. Výsledky řádu 2 s částicemi nebo sinky se proto liší od starších referenčních sad (plyn bez částic, řády 4/6 a čistá vlna se nemění). Proti P100 baselines se výsledky mění nejvýš o 5e-6 (relativně); v realistickém případu (soliton + hvězdy + sink) o ~0,1 % a chyba vůči jemnému kroku klesne jen o ~16 %, převládá jiná chyba (příčina neměřena, hypotéza: vazba ψ a částic nebo podkroky). Řády 4/6 pořád zamrzlá síla.
 2. **Bondi akrece:** lokální `cs` a rychlost plynu vůči sinku existují (`sink.bondi_local = True`, `Sink_N_Body.py:16-17`, `:488`), ale **výchozí je False**, tedy konstantní `gas.cs`. Rychlost akrece bereme jako numerický test, ne fyzikální predikci.
 3. **Samointerakce** (issue 3): `Propagator_Class.get_self_int_potential` pořád počítá `pref*(psi^2 + 2 rho psi)`, `self_int` je od 2026-11-09 ve výchozím stavu False (experimentální, zdokumentováno). Zbývá případně opravit na g|psi|^2 s testem.
 4. **Výchozí hodnoty (rozhodnuto 2026-11-09):** `smooth_force=True`, `strict_time_step=True` (`h` nad limitem vyhodí `ValueError`), `self_int=False`. Testy, které potřebují bodový přijímač, mají `smooth_force=False` explicitně (oscilace v solitonu, binárka). P100 reference byla obnovena z doby před časově vystředěnou silou; benchmarky sink případu běží s `smooth_force=False` (commit b3f3ca5).
@@ -101,11 +101,11 @@ Známé problémy 1-16 s čísly (session logy, poučení a handoff 2026-10-27 s
    MUSCL with a single forward-Euler stage is untouched (limits the time accuracy of the hydro).
 2. Baryon coupling in time: gas now uses a kick–drift–kick with a refreshed potential (second order for the
    gas); particles and sinks (order 2) feel the force averaged over the step (`Simulation_Class.baryon_time_centered_force`,
-   opt-in, default False (2026-11-06): trial drift to the end of the step, force rebuilt there, mean of start and end forces; second
+   default True: trial drift to the end of the step, force rebuilt there, mean of start and end forces; second
    order in h, breathing-soliton error 1.3e-3 -> 2e-5 r0, apparent order 2.21, `tests/particle/test_particle_time_centered_force.py`;
-   one extra baryon drift + Poisson solve per step, ~1.7x per step with 20000 stars + a sink; with it on the P100 reference cases
-   change by <= 5e-6, a soliton + stars + sink run by ~0.1 %, and the error against a fine step falls only ~16 %; off = frozen
-   force, bitwise the old results); orders 4/6 still use the frozen force
+   one extra baryon drift + Poisson solve per step, ~1.7x per step with 20000 stars + a sink; it changes the P100 reference cases
+   with particles or sinks by <= 5e-6, a soliton + stars + sink run by ~0.1 %, and the error against a fine step falls only ~16 %;
+   `False` = frozen force, the old results; gas-only, orders 4/6 and wave-only runs are unaffected); orders 4/6 still use the frozen force
    and call particle drift with kick coefficients; gas supports order 2 only.
 3. Self-interaction potential `pref*(psi^2 + 2 rho psi)` looks complex/non-unitary; expected `g|psi|^2`. Not touched.
 4. Packaging: dependencies live in `pyproject.toml` (`requirements.txt`, the tracked `.idea` and the duplicate `system_fucntions.py` are gone); what is left

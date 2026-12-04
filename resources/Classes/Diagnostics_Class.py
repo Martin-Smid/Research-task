@@ -29,8 +29,9 @@ class Diagnostics:
         change of kinetic + analytic sink-sink potential energy. ULDM absorption: the whole change of K + W + U_iso (includes the
         kinetic energy of the sinks and the gravitational energy of the moved mass), so E_tot_cons is conserved across it by
         construction and is not a test of energy conservation of the absorption; the booked value may be negative.
-        Reservoir draining, gas / particle capture and formation leave their gravitational energy changes outside the ledger.
-        Merging books the analytic gravitational energy change within the sink system. Its changes in interaction with the grid and
+        Reservoir draining books the change of the sink-sink analytic potential energy (only if softening_cusp != softening_bh);
+        its grid and static-potential parts, and the gravitational energy changes of gas / particle capture and formation, stay
+        outside the ledger. Merging books the analytic gravitational energy change within the sink system. Its changes in interaction with the grid and
         the static potential remain outside the ledger. Gas cooling and energy-floor injection have their own gas counters.
         E_tot_cons can therefore jump at these events and drift between them."""
         K_flow, U_quantum, K_baryons = self._compute_kinetic_energy(wave_functions)

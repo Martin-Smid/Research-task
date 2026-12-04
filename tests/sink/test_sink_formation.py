@@ -20,7 +20,7 @@ Checks
     g) a cell skipped because it lies within the aggregation radius of an existing sink may form a sink later, once that
        sink has moved away (the tracker no longer blocks such cells for ever).
     i) with source "both" ONE sink consumes the particles and the gas of its region (mass and momentum conserved).
-    j) the ULDM density counts in the criterion (include_uldm, default True): ULDM + baryons above the threshold forms a sink,
+    j) the ULDM density counts in the criterion when include_uldm=True (the default is False): ULDM + baryons above the threshold forms a sink,
        baryons alone below it do not.
     m) Federrath checks (federrath_checks=True): converging + bound regions form a sink, expanding or unbound ones do not.
     n) dynamic threshold (dynamic_threshold=True): pi c^2 / (G (NJ dx)^2) with the LOCAL gas sound speed and the CURRENT particle velocity

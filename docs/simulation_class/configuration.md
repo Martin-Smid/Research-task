@@ -90,8 +90,8 @@ probably work but are not verified.
 | `sink_formation` | `dict` or `None` | `None` | Automatic sink formation; [details](sim-sink-formation). |
 | `baryonic_model` | `str` or `None` | `None` | Legacy shortcut; [details](sim-baryonic-model). |
 
-**`use_gravity=False`** makes the gravitational potential identically zero. The static potential stays active. The separate analytic sink potential is still computed; its behaviour without gravity is not
-verified.
+**`use_gravity=False`** makes the gravitational potential identically zero. The static potential stays active. The analytic sink potential is zero too (**[test: `tests/sink/test_sink_gravity_off.py`]**), and so are the
+sink-sink pair forces of `SinkNBody` and the sink terms of `W`; sinks and particles feel only the static potential.
 
 (sim-switches)=
 ## Additional switches

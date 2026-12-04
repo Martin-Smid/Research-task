@@ -1,10 +1,9 @@
-"""Sink formation must consume only what it can take: gas and particles, never the ULDM density.
+"""With the default include_uldm=False the ULDM density never enters sink formation, even when the wave functions are passed.
 
-The seed and the threshold use the total density (gas + particles + ULDM, include_uldm=True), but the mass removed from the
-gas in the footprint is the excess of the CONSUMABLE density (gas + particles) over the threshold, not of the total density.
-a) ULDM above the threshold, gas far below it: the gas stays untouched (bitwise) and no mass is created or lost.
-b) gas above the threshold, ULDM on top: the sink takes exactly (rho_gas - threshold) dV, not the ULDM-inflated excess.
-Both cases fail with the original `excess = min(max(density - threshold, 0), removable)`."""
+The seed, the threshold and the gas excess that the sink consumes use only the baryon density (gas + particles).
+a) ULDM above the threshold, gas far below it: no sink, the gas stays untouched (bitwise), no mass is created or lost.
+b) gas above the threshold, ULDM on top: the sink takes exactly (rho_gas - threshold) dV, not a ULDM-inflated excess.
+(include_uldm=True is the explicit opt-in to the old behaviour; test_sink_formation.py j) covers it.)"""
 
 from pathlib import Path
 import shutil
@@ -28,7 +27,7 @@ ULDM_PEAK = 2.0e5
 def form(rho_cell):
     uldm = np.zeros((N_GRID,) * 3)
     uldm[16, 16, 16] = ULDM_PEAK
-    sim, gas, _ = build_dense_cell(dict(density_threshold=THRESHOLD, include_uldm=True), rho_cell=rho_cell)
+    sim, gas, _ = build_dense_cell(dict(density_threshold=THRESHOLD), rho_cell=rho_cell)
     rho0 = gas.rho.copy()
     mass0 = float(gas.rho.sum()) * float(sim.dV)
     with quiet():
@@ -61,7 +60,7 @@ def main():
     finally:
         for directory in output_dirs:
             shutil.rmtree(directory, ignore_errors=True)
-    print("PASS: sink formation consumes gas and particles only, never the ULDM density")
+    print("PASS: with the default include_uldm=False the ULDM density does not enter sink formation")
 
 
 if __name__ == "__main__":

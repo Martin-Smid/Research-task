@@ -6,7 +6,7 @@ W_cross) through Evolution._compute_sink_potential_analytic_kspace / _compute_gr
        and non-zero with use_gravity=True (the set-up is not trivially zero),
     2) a test particle at rest next to a heavy sink does not move with use_gravity=False (and does with True),
     3) W_s_self and W_cross of the diagnostics are zero with use_gravity=False.
-Sink-sink pair forces (SinkNBody._pair_accelerations) are not covered: they need two sinks and are set in Sink_N_Body.py."""
+Sink-sink pair forces and pair-energy bookings (two sinks) are covered by test_sink_pair_gravity_off.py."""
 
 from contextlib import redirect_stdout
 from pathlib import Path

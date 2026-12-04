@@ -128,35 +128,22 @@ def hui_enhancement(xi):
     return 1.0 if xi == 0.0 else xi / -np.expm1(-xi)
 
 
-def speed_sums(W, psi, grad, hbar_tilde, velocity, dV, weight=1.0):
-    """Kernel integrals of the gradient closure of one wave function, multiplied by weight (n^2 of its multiplicity):
-    (rho_w, integrand, own) = weight * (int W |psi|^2 dV, int W |hbar_tilde grad psi - i V psi|^2 dV, int W |hbar_tilde grad psi|^2 dV).
-    The integrand is formed cell by cell, so a plane wave that moves with the sink gives (numerically) zero."""
+def effective_speed(W, psi, grad, hbar_tilde, velocity, dV):
+    """Gradient closure of the "hui" ULDM absorption (a proposed numerical estimator, not from the cited papers):
+    v_eff^2 = int W |hbar_tilde grad psi - i V psi|^2 dV / int W |psi|^2 dV, grad = list of d psi / d x_d, V the sink velocity.
+    Returns (v_eff, rho_w) with rho_w = int W |psi|^2 dV (v_eff = 0 for rho_w = 0). The integrand is formed cell by cell, so
+    a plane wave that moves with the sink gives (numerically) zero; a value below 1e-12 of the speeds that cancel is set to 0."""
     rho_w = float(cp.sum(W * cp.abs(psi) ** 2)) * dV
+    if not rho_w > 0.0:
+        return 0.0, rho_w
     integrand, own = 0.0, 0.0
     for d, g in enumerate(grad):
         integrand = integrand + cp.abs(hbar_tilde * g - 1j * float(velocity[d]) * psi) ** 2
         own = own + cp.abs(hbar_tilde * g) ** 2
-    return weight * rho_w, weight * (float(cp.sum(W * integrand)) * dV), weight * (float(cp.sum(W * own)) * dV)
-
-
-def speed_from_sums(rho_w, integrand, own, velocity):
-    """v_eff from the (summed) kernel integrals of speed_sums (v_eff = 0 for rho_w = 0). A result at the rounding level of the two
-    terms that cancel (psi moving with the sink) is zero, not a tiny speed (below 1e-12 of the speeds that cancel)."""
-    if not rho_w > 0.0:
-        return 0.0
-    v2 = integrand / rho_w
-    reference = own / rho_w + float(np.sum(np.asarray(velocity, dtype=float) ** 2))
-    return 0.0 if v2 <= 1.0e-24 * reference else float(np.sqrt(v2))
-
-
-def effective_speed(W, psi, grad, hbar_tilde, velocity, dV):
-    """Gradient closure of the "hui" ULDM absorption (a proposed numerical estimator, not from the cited papers), one wave function:
-    v_eff^2 = int W |hbar_tilde grad psi - i V psi|^2 dV / int W |psi|^2 dV, grad = list of d psi / d x_d, V the sink velocity.
-    Returns (v_eff, rho_w) with rho_w = int W |psi|^2 dV (v_eff = 0 for rho_w = 0). accrete_from_uldm sums the integrals of all
-    wave functions (speed_sums, weights n^2) before the division, so that the rate does not depend on the basis of the fields."""
-    rho_w, integrand, own = speed_sums(W, psi, grad, hbar_tilde, velocity, dV)
-    return speed_from_sums(rho_w, integrand, own, velocity), rho_w
+    v2 = float(cp.sum(W * integrand)) * dV / rho_w
+    # a result at the rounding level of the two terms that cancel (psi moving with the sink) is zero, not a tiny speed
+    reference = float(cp.sum(W * own)) * dV / rho_w + float(np.sum(np.asarray(velocity, dtype=float) ** 2))
+    return (0.0 if v2 <= 1.0e-24 * reference else float(np.sqrt(v2))), rho_w
 
 
 def _interaction_matrix(xp, erf, G, r, mbh, mres, eps_bh, eps_res, smooth_force):
@@ -178,7 +165,9 @@ def _interaction_matrix(xp, erf, G, r, mbh, mres, eps_bh, eps_res, smooth_force)
 def _sink_pair_energy(xp, erf, simulation, positions, mbh, mres, eps_bh, eps_res, smooth_force, periodic_mean=True):
     """Potential energy of a set of sinks: 1/2 sum_ij U_ij (self terms included) minus the periodic mean-density term
     (2 pi / 3) G / V * 1/2 sum_ij m_i m_j r_ij^2 when periodic_mean (minimum-image distances). xp / erf: numpy / scipy.special.erf
-    or cupy / cupyx.scipy.special.erf."""
+    or cupy / cupyx.scipy.special.erf. Zero with simulation.use_gravity False (no sink gravity, like the diagnostics)."""
+    if not getattr(simulation, "use_gravity", True):
+        return 0.0
     G = float(simulation.G)
     widths = [float(b[1] - b[0]) for b in simulation.boundaries]
     box = xp.asarray(widths)
@@ -380,7 +369,10 @@ class SinkNBody(NBody):
         symmetric). Without smooth_force the receiver is a point. The pair forces are nonreciprocal for unequal source profiles
         and cannot both be gradients of the same pair energy. The distance is the periodic
         minimum image; the mean-density term -(4 pi / 3) G m r / V of the periodic Poisson solver is added as an
-        approximation of the periodic images (no Ewald sum; its accuracy: tests/sink/test_sink_pair_periodic.py)."""
+        approximation of the periodic images (no Ewald sum; its accuracy: tests/sink/test_sink_pair_periodic.py).
+        Zero with simulation.use_gravity False."""
+        if not getattr(self.simulation, "use_gravity", True):
+            return cp.zeros_like(self.positions)
         G = float(self.simulation.G)
         widths = [float(b[1] - b[0]) for b in self.simulation.boundaries]
         volume = float(np.prod(widths))
@@ -951,7 +943,7 @@ class SinkNBody(NBody):
         std uldm_kernel_sigma, see _uldm_kernel_sigma). The rates of all sinks ADD before exponentiation,
         Gamma = sum_s Gamma_s; then for every wave function psi -> psi exp(-Gamma dt / 2) (phase untouched, cast back to the dtype
         of psi). Several wave functions are independent fields of the same boson mass (the density of a field with multiplicity n
-        is n^2 |psi|^2); in the "hui" model they share one v_eff and one c_s per sink.
+        is n^2 |psi|^2), each with its own v_eff in the "hui" model.
 
         DISCRETE ACCOUNTING. The sinks are credited with what the stored psi ACTUALLY lost, not with the exponential law:
           delta_rho(x) = n^2 (|psi|^2 - |psi_new|^2), formed cell by cell as n^2 [(a - b)(a + b)] for the real and the imaginary
@@ -982,13 +974,11 @@ class SinkNBody(NBody):
           Tremaine & Witten (arXiv:1610.08297, Eqs. 55-58) plane-wave rate  Mdot = K0 S(xi) rho,  xi = 2 pi G M_bh /
           (hbar_tilde v_eff),  S = xi / (1 - exp(-xi)) (S(0) = 1; evaluated with expm1), with rho -> rho_W and
           Gamma_s = K0_s S(xi_s) W_s. No extra Sommerfeld factor. v_eff is the gradient closure (not from the cited papers)
-              v_eff^2 = sum_f n_f^2 int W |hbar_tilde grad psi_f - i V_sink psi_f|^2 dV / sum_f n_f^2 int W |psi_f|^2 dV,
-          summed over ALL wave functions f (n_f = multiplicity): one v_eff and one S(xi) per sink for every field, so the total
-          rate does not depend on the basis of the fields (a unitary mixing of the fields changes nothing). For one field it is
-          the single-field expression, which equals the relative speed for a plane wave, includes amplitude gradients (a stationary soliton has v_eff > 0),
+              v_eff^2 = int W |hbar_tilde grad psi - i V_sink psi|^2 dV / int W |psi|^2 dV,
+          which equals the relative speed for a plane wave, includes amplitude gradients (a stationary soliton has v_eff > 0),
           is Galilean invariant and has no pointwise division by the density. Zero density in the kernel: no absorption.
           v_eff = 0 (e.g. a homogeneous field at a sink at rest) makes the rate singular: ValueError (nothing changed) unless
-          uldm_min_speed > 0, which then replaces smaller v_eff (once per sink; counted in uldm_regularized_count and reported in
+          uldm_min_speed > 0, which then replaces smaller v_eff (counted in uldm_regularized_count and reported in
           uldm_last_report; its value is not physically calibrated). No velocity floor is applied otherwise.
 
         uldm_cross_section_scale must be finite and >= 0; 1 is the physical value, larger values are artificial test accelerations.
@@ -1035,51 +1025,16 @@ class SinkNBody(NBody):
         field_loss, removed_expected, removed_unresolved = 0.0, 0.0, 0.0
         proposals = []                                                       # (wave function, proposed psi)
 
-        # validation of every field and, for "hui", ONE effective speed per sink from the sums over all fields (nothing is changed)
-        speed_integrals = np.zeros((self.N, 3))
         for wf in wave_functions:
             psi = cp.asarray(wf.psi)
             multiplicity = float(getattr(wf, "multiplicity", 1))
             if not np.isfinite(multiplicity):
                 raise ValueError(f"accrete_from_uldm: multiplicity {multiplicity!r} is not finite")
+            mult2 = multiplicity ** 2
             if tuple(psi.shape) != grid_shape:
                 raise ValueError(f"accrete_from_uldm: psi has shape {tuple(psi.shape)}, the grid is {grid_shape}")
             if not bool(cp.all(cp.isfinite(psi))):
                 raise ValueError("accrete_from_uldm: psi contains NaN or inf")
-            if hui:
-                grad, _ = current(psi, multiplicity ** 2)
-                for s in range(self.N):
-                    if k0[s] != 0.0:
-                        W = _periodic_kernel(sim, positions[s], sigma)
-                        speed_integrals[s] += speed_sums(W, psi, grad, hbar, velocities[s], dV, weight=multiplicity ** 2)
-        hui_factor = np.ones(self.N)                                             # S(xi_s) of the shared v_eff (0: nothing to absorb)
-        if hui:
-            for s in range(self.N):
-                if k0[s] == 0.0:
-                    continue
-                rho_w, integrand, own = speed_integrals[s]
-                if not rho_w > 0.0:
-                    hui_factor[s] = 0.0                                          # nothing to absorb in the kernel
-                    continue
-                v_eff = speed_from_sums(rho_w, integrand, own, velocities[s])
-                if v_eff < min_speed:
-                    v_eff = min_speed
-                    regularized += 1                                             # once per sink, not once per field
-                if not v_eff > 0.0 or not np.isfinite(v_eff):
-                    raise ValueError(f"accrete_from_uldm (hui): effective speed v_eff = {v_eff!r} at sink {s}; the Hui rate "
-                                     f"is singular for v_eff -> 0, set SinkNBody.uldm_min_speed > 0 to regularise it "
-                                     f"(nothing was changed)")
-                xi = 2.0 * np.pi * G * float(self.mass_bh[s]) / (hbar * v_eff)
-                hui_factor[s] = hui_enhancement(xi)
-                if not np.isfinite(hui_factor[s]):
-                    raise ValueError(f"accrete_from_uldm (hui): the enhancement S(xi) overflows (xi = {xi!r}, sink {s})")
-                if not np.isfinite(k0[s] * hui_factor[s]):
-                    raise ValueError(f"accrete_from_uldm (hui): the rate coefficient of sink {s} is not finite")
-
-        for wf in wave_functions:
-            psi = cp.asarray(wf.psi)
-            multiplicity = float(getattr(wf, "multiplicity", 1))
-            mult2 = multiplicity ** 2
             ra, ia = cp.real(psi).astype(cp.float64), cp.imag(psi).astype(cp.float64)
             rho_before = mult2 * (ra * ra + ia * ia)                         # density convention of Wave_function: |n psi|^2
             grad, j_before = current(psi, mult2)
@@ -1090,11 +1045,26 @@ class SinkNBody(NBody):
             for s in range(self.N):
                 if coefficient[s] == 0.0:
                     continue
-                if hui:
-                    coefficient[s] = coefficient[s] * hui_factor[s]
-                    if coefficient[s] == 0.0:
-                        continue
                 W = _periodic_kernel(sim, positions[s], sigma)
+                if hui:
+                    v_eff, rho_w = effective_speed(W, psi, grad, hbar, velocities[s], dV)
+                    if not rho_w > 0.0:
+                        coefficient[s] = 0.0                                         # nothing to absorb in the kernel
+                        continue
+                    if v_eff < min_speed:
+                        v_eff = min_speed
+                        regularized += 1
+                    if not v_eff > 0.0 or not np.isfinite(v_eff):
+                        raise ValueError(f"accrete_from_uldm (hui): effective speed v_eff = {v_eff!r} at sink {s}; the Hui rate "
+                                         f"is singular for v_eff -> 0, set SinkNBody.uldm_min_speed > 0 to regularise it "
+                                         f"(nothing was changed)")
+                    xi = 2.0 * np.pi * G * float(self.mass_bh[s]) / (hbar * v_eff)
+                    enhancement = hui_enhancement(xi)
+                    if not np.isfinite(enhancement):
+                        raise ValueError(f"accrete_from_uldm (hui): the enhancement S(xi) overflows (xi = {xi!r}, sink {s})")
+                    coefficient[s] = coefficient[s] * enhancement
+                    if not np.isfinite(coefficient[s]):
+                        raise ValueError(f"accrete_from_uldm (hui): the rate coefficient of sink {s} is not finite")
                 gamma_total += coefficient[s] * W
             if not bool(cp.any(gamma_total > 0.0)):
                 continue
@@ -1137,9 +1107,11 @@ class SinkNBody(NBody):
                         box_d = float(sim.boundaries[d][1] - sim.boundaries[d][0])
                         r_d = cp.asarray(sim.grids[d]) - float(positions[s][d])
                         r.append(r_d - box_d * cp.round(r_d / box_d))
+                    # momentum density removed from the sink's frame: weight * (f_removed j - delta_rho V_s), V_s = velocity at the event
+                    V_s = self.velocities[s] + self.velocity_pending[s]
+                    j_rel = [weight * (f_removed * j_before[d] - delta_rho * V_s[d]) for d in range(3)]
                     for d in range(3):
-                        dL_continuum[s, d] += cp.sum(weight * f_removed * (r[(d + 1) % 3] * j_before[(d + 2) % 3]
-                                                                           - r[(d + 2) % 3] * j_before[(d + 1) % 3])) * dV
+                        dL_continuum[s, d] += cp.sum(r[(d + 1) % 3] * j_rel[(d + 2) % 3] - r[(d + 2) % 3] * j_rel[(d + 1) % 3]) * dV
             proposals.append((wf, psi, new_psi))
 
         total_dm = float(cp.sum(dM))
@@ -1758,8 +1730,7 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
                 threshold_here = density_threshold[cells] if isinstance(density_threshold, cp.ndarray) and density_threshold.ndim > 0 \
                     else density_threshold
                 removable = cp.maximum(rho_gas - float(getattr(gas, "rho_floor", 0.0)), 0.0)
-                consumable = density[cells] if extra_density is None else density[cells] - extra_density[cells]   # gas + particles, no ULDM
-                excess = cp.minimum(cp.maximum(consumable - threshold_here, 0.0), removable)
+                excess = cp.minimum(cp.maximum(density[cells] - threshold_here, 0.0), removable)   # density includes extra_density (include_uldm=True)
                 dm = excess * cell_volume
                 if not float(dm.sum()) > 0.0:
                     continue

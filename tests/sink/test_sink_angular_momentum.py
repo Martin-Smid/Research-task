@@ -81,15 +81,16 @@ def check_gas():
     close(cp.asnumpy(sink.angular_momentum)[0], expected, "b) Bondi gas")
 
 
-def check_uldm():
+def check_uldm(vs=(0.0, 0.0, 0.0), label="c) ULDM absorption", offset=(0.0, 0.0, 0.0)):
     from test_sink_uldm_absorption_model import DT, Field, M_BH, k0_of, make_sim, scale_for
     sim = make_sim()
     sigma, xs = 1.0, np.array([0.3, -0.2, 0.1])
     x, y, z = [cp.asarray(g) for g in sim.grids]
     xr, yr, zr = x - xs[0], y - xs[1], z - xs[2]
-    psi = (1.0e2 * (xr + 1j * yr) * cp.exp(-(xr ** 2 + yr ** 2 + zr ** 2) / (4.0 * 1.5 ** 2))).astype(cp.complex128)
+    xc, yc, zc = xr - offset[0], yr - offset[1], zr - offset[2]                   # the packet is centred at xs + offset
+    psi = (1.0e2 * (xc + 1j * yc) * cp.exp(-(xc ** 2 + yc ** 2 + zc ** 2) / (4.0 * 1.5 ** 2))).astype(cp.complex128)
     scale = scale_for(sim, M_BH, 1.0e-3, sigma)
-    sink = sink_in(sim, [M_BH], [xs.tolist()], [[0.0, 0.0, 0.0]])
+    sink = sink_in(sim, [M_BH], [xs.tolist()], [list(vs)])
     sink.uldm_cross_section_scale, sink.uldm_kernel_sigma = scale, sigma
     psi0 = psi.copy()
     sink.accrete_from_uldm([Field(psi)], DT)
@@ -99,9 +100,22 @@ def check_uldm():
     grad = [cp.fft.ifftn(1j * sim.k_space[d] * psi_k) for d in range(3)]
     j = [sim.h_bar_tilde * cp.imag(cp.conj(psi0) * g) for g in grad]
     r = [xr, yr, zr]
-    L = [float(cp.sum(f * (r[(d + 1) % 3] * j[(d + 2) % 3] - r[(d + 2) % 3] * j[(d + 1) % 3]))) * float(sim.dV) for d in range(3)]
+    rho = cp.abs(psi0) ** 2
+    jr = [j[d] - rho * vs[d] for d in range(3)]                                  # momentum density relative to the sink
+    L = [float(cp.sum(f * (r[(d + 1) % 3] * jr[(d + 2) % 3] - r[(d + 2) % 3] * jr[(d + 1) % 3]))) * float(sim.dV) for d in range(3)]
     assert abs(L[2]) > 0.0
-    close(cp.asnumpy(sink.angular_momentum)[0], L, "c) ULDM absorption")
+    close(cp.asnumpy(sink.angular_momentum)[0], L, label)
+    return cp.asnumpy(sink.angular_momentum)[0]
+
+
+def check_uldm_moving():
+    # Galilean invariance: a moving sink gets L about its own frame, not the lab-frame r x j (independent numpy reference
+    # in check_uldm with j - rho V_s); the lab-frame value differs clearly
+    offset = (0.8, 0.5, -0.4)
+    L_rest = check_uldm(offset=offset)
+    vs = (0.7, -0.4, 0.3)
+    L_moving = check_uldm(vs, "c2) ULDM absorption, moving sink", offset)
+    assert np.abs(L_moving - L_rest).max() > 1.0e-3 * np.abs(L_rest).max(), "the sink velocity must change L"
 
 
 def check_formation():
@@ -157,7 +171,7 @@ def check_checkpoint():
 def main():
     check_particles()
     check_gas()
-    check_uldm()
+    check_uldm_moving()
     check_formation()
     check_merge()
     check_checkpoint()

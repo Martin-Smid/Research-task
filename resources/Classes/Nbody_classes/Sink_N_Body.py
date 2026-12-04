@@ -128,22 +128,35 @@ def hui_enhancement(xi):
     return 1.0 if xi == 0.0 else xi / -np.expm1(-xi)
 
 
-def effective_speed(W, psi, grad, hbar_tilde, velocity, dV):
-    """Gradient closure of the "hui" ULDM absorption (a proposed numerical estimator, not from the cited papers):
-    v_eff^2 = int W |hbar_tilde grad psi - i V psi|^2 dV / int W |psi|^2 dV, grad = list of d psi / d x_d, V the sink velocity.
-    Returns (v_eff, rho_w) with rho_w = int W |psi|^2 dV (v_eff = 0 for rho_w = 0). The integrand is formed cell by cell, so
-    a plane wave that moves with the sink gives (numerically) zero; a value below 1e-12 of the speeds that cancel is set to 0."""
+def speed_sums(W, psi, grad, hbar_tilde, velocity, dV, weight=1.0):
+    """Kernel integrals of the gradient closure of one wave function, multiplied by weight (n^2 of its multiplicity):
+    (rho_w, integrand, own) = weight * (int W |psi|^2 dV, int W |hbar_tilde grad psi - i V psi|^2 dV, int W |hbar_tilde grad psi|^2 dV).
+    The integrand is formed cell by cell, so a plane wave that moves with the sink gives (numerically) zero."""
     rho_w = float(cp.sum(W * cp.abs(psi) ** 2)) * dV
-    if not rho_w > 0.0:
-        return 0.0, rho_w
     integrand, own = 0.0, 0.0
     for d, g in enumerate(grad):
         integrand = integrand + cp.abs(hbar_tilde * g - 1j * float(velocity[d]) * psi) ** 2
         own = own + cp.abs(hbar_tilde * g) ** 2
-    v2 = float(cp.sum(W * integrand)) * dV / rho_w
-    # a result at the rounding level of the two terms that cancel (psi moving with the sink) is zero, not a tiny speed
-    reference = float(cp.sum(W * own)) * dV / rho_w + float(np.sum(np.asarray(velocity, dtype=float) ** 2))
-    return (0.0 if v2 <= 1.0e-24 * reference else float(np.sqrt(v2))), rho_w
+    return weight * rho_w, weight * (float(cp.sum(W * integrand)) * dV), weight * (float(cp.sum(W * own)) * dV)
+
+
+def speed_from_sums(rho_w, integrand, own, velocity):
+    """v_eff from the (summed) kernel integrals of speed_sums (v_eff = 0 for rho_w = 0). A result at the rounding level of the two
+    terms that cancel (psi moving with the sink) is zero, not a tiny speed (below 1e-12 of the speeds that cancel)."""
+    if not rho_w > 0.0:
+        return 0.0
+    v2 = integrand / rho_w
+    reference = own / rho_w + float(np.sum(np.asarray(velocity, dtype=float) ** 2))
+    return 0.0 if v2 <= 1.0e-24 * reference else float(np.sqrt(v2))
+
+
+def effective_speed(W, psi, grad, hbar_tilde, velocity, dV):
+    """Gradient closure of the "hui" ULDM absorption (a proposed numerical estimator, not from the cited papers), one wave function:
+    v_eff^2 = int W |hbar_tilde grad psi - i V psi|^2 dV / int W |psi|^2 dV, grad = list of d psi / d x_d, V the sink velocity.
+    Returns (v_eff, rho_w) with rho_w = int W |psi|^2 dV (v_eff = 0 for rho_w = 0). accrete_from_uldm sums the integrals of all
+    wave functions (speed_sums, weights n^2) before the division, so that the rate does not depend on the basis of the fields."""
+    rho_w, integrand, own = speed_sums(W, psi, grad, hbar_tilde, velocity, dV)
+    return speed_from_sums(rho_w, integrand, own, velocity), rho_w
 
 
 def _interaction_matrix(xp, erf, G, r, mbh, mres, eps_bh, eps_res, smooth_force):
@@ -265,6 +278,8 @@ class SinkNBody(NBody):
         self.mass_bh_pending = cp.zeros_like(self.mass_bh)
         self.mass_res_pending = cp.zeros_like(self.mass_bh)
         self.velocity_pending = cp.zeros_like(self.velocities)
+        # orbital angular momentum of what the sink took, about the sink (passive bookkeeping, no feedback; see _ensure_pending)
+        self.angular_momentum = cp.zeros_like(self.velocities)
 
         self.reservoir_tau = _scalar("reservoir_tau", reservoir_tau if reservoir_tau is not None else 10.0 * simulation.h,
                                      positive=False)
@@ -551,6 +566,7 @@ class SinkNBody(NBody):
 
             accreted_sink_indices = closest[accrete_mask]
             accreted_vels = baryons.velocities[accrete_mask]
+            accreted_dx = dx[cp.arange(dx.shape[0]), closest][accrete_mask]                 # minimum-image offset from the taking sink
             m_p = baryons.m_particle
 
             for sink_idx in range(self.N):
@@ -574,6 +590,8 @@ class SinkNBody(NBody):
                 K_after = 0.5 * M_new * cp.sum(V_new * V_new)
                 dE_diss_total += float(K_before - K_after)
 
+                self.angular_momentum[sink_idx] += m_p * cp.sum(cp.cross(accreted_dx[particles_for_this_sink],
+                                                                         vels_this_sink - V_old[None, :]), axis=0)
                 self.mass_res[sink_idx], self.mass_res_pending[sink_idx] = mass_res, pending_res
                 self.masses[sink_idx] = self.mass_bh[sink_idx] + self.mass_res[sink_idx]
                 self.velocities[sink_idx], self.velocity_pending[sink_idx] = velocity, pending_velocity
@@ -601,6 +619,8 @@ class SinkNBody(NBody):
             rho_min_factor=2.0,
             conserve_momentum=True,
             use_reservoir=True,
+            eddington_limit=False,
+            eddington_efficiency=0.1,
     ):
         """
         Jaxion-like Bondi accretion of *grid* gas onto sink particles, with a conservative allocation between sinks.
@@ -618,6 +638,11 @@ class SinkNBody(NBody):
           requests. The gas loses exactly what the sinks gain (up to rounding). A sink only accretes where the CIC-interpolated
           rho exceeds rho_min_factor * rho_floor. The velocity and the specific energy of the gas that stays are unchanged
           (E scales with rho in the touched cells); the sink gets the momentum of the mass it takes.
+        - eddington_limit=True (default False): the requests of a sink are scaled by min(1, dt Mdot_Edd / request) with
+          Mdot_Edd = 4 pi G M m_p / (eps sigma_T c), eps = eddington_efficiency (> 0, default 0.1), the same M (BH + reservoir) as
+          in the Bondi rate, in code units (astropy constants; ValueError for use_units=False). The scaling acts on the requests,
+          before the allocation, so the allocation between sinks and the conservation of mass and momentum are unchanged.
+          Without the cap (default) the rate is unlimited: there is no radiative feedback in the code that would regulate it.
         - The energy leaving the grid minus the kinetic energy change of the sink (thermal + inelastic loss, >= 0) is added to
           E_diss_kin_total / E_diss_kin_last.
 
@@ -625,8 +650,15 @@ class SinkNBody(NBody):
         mass_res (drain_reservoir then moves it to the BH) instead of mass_bh. Returns the total mass accreted.
         """
         dt = _check_dt(dt, "accrete_from_gas")
+        if not isinstance(eddington_limit, (bool, np.bool_)):
+            raise ValueError(f"eddington_limit must be True or False, got {eddington_limit!r}")
+        if eddington_limit:
+            eddington_efficiency = _scalar("eddington_efficiency", eddington_efficiency)
+            if not getattr(self.simulation, "use_units", True):
+                raise ValueError("accrete_from_gas: the Eddington limit needs physical units (use_units=True)")
         if self.N == 0 or dt == 0.0:
             return 0.0
+        self._ensure_pending()
 
         sim = self.simulation
         dim = int(sim.dim)
@@ -755,6 +787,14 @@ class SinkNBody(NBody):
         if rho_floor > 0:
             active = rho_interp > (rho_min_factor * rho_floor)         # no accretion from near-vacuum
             requests = [cp.where(active, q, 0.0) for q in requests]
+        if eddington_limit:
+            from astropy import constants
+            m_p = constants.m_p.to(sim.mUnits).value
+            sigma_T = constants.sigma_T.to(f"{sim.dUnits}2").value
+            cap = dt * 4.0 * np.pi * G * M * m_p / (eddington_efficiency * sigma_T * float(sim.c))      # dt Mdot_Edd per sink
+            total = sum(requests)
+            factor = cp.where(total > cap, cap / cp.where(total > 0.0, total, 1.0), 1.0)
+            requests = [q * factor for q in requests]
         if not all(bool(cp.all(cp.isfinite(q))) for q in requests):
             raise ValueError("accrete_from_gas: a request overflows double precision (dt too large); nothing was changed, "
                              "use a smaller dt. (A finite request above the cell mass is fine: the cell just gives all it has.)")
@@ -811,6 +851,19 @@ class SinkNBody(NBody):
         v_p = getattr(self, "velocity_pending", cp.zeros_like(velocities))
         M_old = self.masses + bh_p + res_p
         V_old = velocities + v_p
+        dL = cp.zeros((self.N, 3), dtype=cp.float64)                       # angular momentum of the taken gas about the sink (passive)
+        velocity_grids = [getattr(gas_system, name, None) for name in ("vx", "vy", "vz")]
+        if dim == 3 and all(v is not None for v in velocity_grids):
+            offsets = []
+            for bits in corners:
+                inds, _ = corner(bits)
+                off = cp.stack([lows[d] + inds[d] * (Ls[d] / N) - self.positions[:, d] for d in range(3)], axis=1)
+                offsets.append(off - cp.asarray(Ls) * cp.round(off / cp.asarray(Ls)))
+            offsets = cp.concatenate(offsets, axis=0)
+            v_cells = cp.stack([cp.ascontiguousarray(v).reshape(-1)[flat_all] for v in velocity_grids], axis=1)
+            contribution = allocation[:, None] * cp.cross(offsets, v_cells - V_old[sink_all])
+            for d in range(3):
+                dL[:, d] = cp.bincount(sink_all, weights=contribution[:, d], minlength=self.N)
         if use_reservoir:
             res, res_p = _credit(res, res_p, dM)
         else:
@@ -828,7 +881,7 @@ class SinkNBody(NBody):
         dE_diss = removed_energy - dK_sink
         new_ledger = self.E_diss_kin_total + dE_diss
         new_total = self.total_accreted_mass + total_dm
-        arrays = (dP, rho_new_cells, bh, res, bh_p, res_p, new_masses, velocities, v_p)
+        arrays = (dP, rho_new_cells, bh, res, bh_p, res_p, new_masses, velocities, v_p, dL)
         if (not all(bool(cp.all(cp.isfinite(a))) for a in arrays) or
                 not np.isfinite(new_ledger) or not np.isfinite(new_total)):
             raise ValueError("accrete_from_gas: the proposed mass, momentum or energy transfer is not finite")
@@ -842,6 +895,7 @@ class SinkNBody(NBody):
         self.mass_res, self.mass_res_pending = res, res_p
         self.masses = new_masses
         self.velocities, self.velocity_pending = velocities, v_p
+        self.angular_momentum = self.angular_momentum + dL
         self.E_diss_kin_last = float(dE_diss)
         self.E_diss_kin_total = new_ledger
         self.total_accreted_mass = new_total
@@ -864,7 +918,7 @@ class SinkNBody(NBody):
     def _ensure_pending(self):
         """Objects built without __init__ (old checkpoints, tests) get zero pending accumulators."""
         for name, like in (("mass_bh_pending", self.mass_bh), ("mass_res_pending", self.mass_bh),
-                           ("velocity_pending", self.velocities)):
+                           ("velocity_pending", self.velocities), ("angular_momentum", self.velocities)):
             if name not in self.__dict__:
                 self.__dict__[name] = cp.zeros_like(like)
 
@@ -890,14 +944,14 @@ class SinkNBody(NBody):
 
         TRANSACTION: everything (parameters, every wave function, every sink coefficient, the proposed new psi, the mass and
         momentum transfers, the new sink state) is computed and validated first; only then psi of all fields and the sink state
-        are changed together. An exception anywhere (invalid parameter, non-finite psi, a singular Hui rate in the second field,
+        are changed together. An exception anywhere (invalid parameter, non-finite psi, a singular Hui rate,
         ...) leaves psi, masses, pending residuals, velocities, counters and reports exactly as they were, so a retry is valid.
 
         Every sink s has a decay-rate field Gamma_s(x) = c_s W_s(x) >= 0, W_s the normalised periodic Gaussian kernel (sum W dV = 1,
         std uldm_kernel_sigma, see _uldm_kernel_sigma). The rates of all sinks ADD before exponentiation,
         Gamma = sum_s Gamma_s; then for every wave function psi -> psi exp(-Gamma dt / 2) (phase untouched, cast back to the dtype
         of psi). Several wave functions are independent fields of the same boson mass (the density of a field with multiplicity n
-        is n^2 |psi|^2), each with its own c_s in the "hui" model.
+        is n^2 |psi|^2); in the "hui" model they share one v_eff and one c_s per sink.
 
         DISCRETE ACCOUNTING. The sinks are credited with what the stored psi ACTUALLY lost, not with the exponential law:
           delta_rho(x) = n^2 (|psi|^2 - |psi_new|^2), formed cell by cell as n^2 [(a - b)(a + b)] for the real and the imaginary
@@ -928,11 +982,13 @@ class SinkNBody(NBody):
           Tremaine & Witten (arXiv:1610.08297, Eqs. 55-58) plane-wave rate  Mdot = K0 S(xi) rho,  xi = 2 pi G M_bh /
           (hbar_tilde v_eff),  S = xi / (1 - exp(-xi)) (S(0) = 1; evaluated with expm1), with rho -> rho_W and
           Gamma_s = K0_s S(xi_s) W_s. No extra Sommerfeld factor. v_eff is the gradient closure (not from the cited papers)
-              v_eff^2 = int W |hbar_tilde grad psi - i V_sink psi|^2 dV / int W |psi|^2 dV,
-          which equals the relative speed for a plane wave, includes amplitude gradients (a stationary soliton has v_eff > 0),
+              v_eff^2 = sum_f n_f^2 int W |hbar_tilde grad psi_f - i V_sink psi_f|^2 dV / sum_f n_f^2 int W |psi_f|^2 dV,
+          summed over ALL wave functions f (n_f = multiplicity): one v_eff and one S(xi) per sink for every field, so the total
+          rate does not depend on the basis of the fields (a unitary mixing of the fields changes nothing). For one field it is
+          the single-field expression, which equals the relative speed for a plane wave, includes amplitude gradients (a stationary soliton has v_eff > 0),
           is Galilean invariant and has no pointwise division by the density. Zero density in the kernel: no absorption.
           v_eff = 0 (e.g. a homogeneous field at a sink at rest) makes the rate singular: ValueError (nothing changed) unless
-          uldm_min_speed > 0, which then replaces smaller v_eff (counted in uldm_regularized_count and reported in
+          uldm_min_speed > 0, which then replaces smaller v_eff (once per sink; counted in uldm_regularized_count and reported in
           uldm_last_report; its value is not physically calibrated). No velocity floor is applied otherwise.
 
         uldm_cross_section_scale must be finite and >= 0; 1 is the physical value, larger values are artificial test accelerations.
@@ -973,21 +1029,57 @@ class SinkNBody(NBody):
 
         dM = cp.zeros(self.N, dtype=cp.float64)
         dP_continuum = cp.zeros((self.N, 3), dtype=cp.float64)
+        dL_continuum = cp.zeros((self.N, 3), dtype=cp.float64)               # angular momentum about each sink (passive)
         dP_psi = np.zeros(3)
         regularized = 0
         field_loss, removed_expected, removed_unresolved = 0.0, 0.0, 0.0
         proposals = []                                                       # (wave function, proposed psi)
 
+        # validation of every field and, for "hui", ONE effective speed per sink from the sums over all fields (nothing is changed)
+        speed_integrals = np.zeros((self.N, 3))
         for wf in wave_functions:
             psi = cp.asarray(wf.psi)
             multiplicity = float(getattr(wf, "multiplicity", 1))
             if not np.isfinite(multiplicity):
                 raise ValueError(f"accrete_from_uldm: multiplicity {multiplicity!r} is not finite")
-            mult2 = multiplicity ** 2
             if tuple(psi.shape) != grid_shape:
                 raise ValueError(f"accrete_from_uldm: psi has shape {tuple(psi.shape)}, the grid is {grid_shape}")
             if not bool(cp.all(cp.isfinite(psi))):
                 raise ValueError("accrete_from_uldm: psi contains NaN or inf")
+            if hui:
+                grad, _ = current(psi, multiplicity ** 2)
+                for s in range(self.N):
+                    if k0[s] != 0.0:
+                        W = _periodic_kernel(sim, positions[s], sigma)
+                        speed_integrals[s] += speed_sums(W, psi, grad, hbar, velocities[s], dV, weight=multiplicity ** 2)
+        hui_factor = np.ones(self.N)                                             # S(xi_s) of the shared v_eff (0: nothing to absorb)
+        if hui:
+            for s in range(self.N):
+                if k0[s] == 0.0:
+                    continue
+                rho_w, integrand, own = speed_integrals[s]
+                if not rho_w > 0.0:
+                    hui_factor[s] = 0.0                                          # nothing to absorb in the kernel
+                    continue
+                v_eff = speed_from_sums(rho_w, integrand, own, velocities[s])
+                if v_eff < min_speed:
+                    v_eff = min_speed
+                    regularized += 1                                             # once per sink, not once per field
+                if not v_eff > 0.0 or not np.isfinite(v_eff):
+                    raise ValueError(f"accrete_from_uldm (hui): effective speed v_eff = {v_eff!r} at sink {s}; the Hui rate "
+                                     f"is singular for v_eff -> 0, set SinkNBody.uldm_min_speed > 0 to regularise it "
+                                     f"(nothing was changed)")
+                xi = 2.0 * np.pi * G * float(self.mass_bh[s]) / (hbar * v_eff)
+                hui_factor[s] = hui_enhancement(xi)
+                if not np.isfinite(hui_factor[s]):
+                    raise ValueError(f"accrete_from_uldm (hui): the enhancement S(xi) overflows (xi = {xi!r}, sink {s})")
+                if not np.isfinite(k0[s] * hui_factor[s]):
+                    raise ValueError(f"accrete_from_uldm (hui): the rate coefficient of sink {s} is not finite")
+
+        for wf in wave_functions:
+            psi = cp.asarray(wf.psi)
+            multiplicity = float(getattr(wf, "multiplicity", 1))
+            mult2 = multiplicity ** 2
             ra, ia = cp.real(psi).astype(cp.float64), cp.imag(psi).astype(cp.float64)
             rho_before = mult2 * (ra * ra + ia * ia)                         # density convention of Wave_function: |n psi|^2
             grad, j_before = current(psi, mult2)
@@ -998,26 +1090,11 @@ class SinkNBody(NBody):
             for s in range(self.N):
                 if coefficient[s] == 0.0:
                     continue
-                W = _periodic_kernel(sim, positions[s], sigma)
                 if hui:
-                    v_eff, rho_w = effective_speed(W, psi, grad, hbar, velocities[s], dV)
-                    if not rho_w > 0.0:
-                        coefficient[s] = 0.0                                         # nothing to absorb in the kernel
+                    coefficient[s] = coefficient[s] * hui_factor[s]
+                    if coefficient[s] == 0.0:
                         continue
-                    if v_eff < min_speed:
-                        v_eff = min_speed
-                        regularized += 1
-                    if not v_eff > 0.0 or not np.isfinite(v_eff):
-                        raise ValueError(f"accrete_from_uldm (hui): effective speed v_eff = {v_eff!r} at sink {s}; the Hui rate "
-                                         f"is singular for v_eff -> 0, set SinkNBody.uldm_min_speed > 0 to regularise it "
-                                         f"(nothing was changed)")
-                    xi = 2.0 * np.pi * G * float(self.mass_bh[s]) / (hbar * v_eff)
-                    enhancement = hui_enhancement(xi)
-                    if not np.isfinite(enhancement):
-                        raise ValueError(f"accrete_from_uldm (hui): the enhancement S(xi) overflows (xi = {xi!r}, sink {s})")
-                    coefficient[s] = coefficient[s] * enhancement
-                    if not np.isfinite(coefficient[s]):
-                        raise ValueError(f"accrete_from_uldm (hui): the rate coefficient of sink {s} is not finite")
+                W = _periodic_kernel(sim, positions[s], sigma)
                 gamma_total += coefficient[s] * W
             if not bool(cp.any(gamma_total > 0.0)):
                 continue
@@ -1054,6 +1131,15 @@ class SinkNBody(NBody):
                 dM[s] += cp.sum(weight * delta_rho) * dV
                 for d in range(n_dim):
                     dP_continuum[s, d] += cp.sum(weight * f_removed * j_before[d]) * dV
+                if n_dim == 3:
+                    r = []
+                    for d in range(3):
+                        box_d = float(sim.boundaries[d][1] - sim.boundaries[d][0])
+                        r_d = cp.asarray(sim.grids[d]) - float(positions[s][d])
+                        r.append(r_d - box_d * cp.round(r_d / box_d))
+                    for d in range(3):
+                        dL_continuum[s, d] += cp.sum(weight * f_removed * (r[(d + 1) % 3] * j_before[(d + 2) % 3]
+                                                                           - r[(d + 2) % 3] * j_before[(d + 1) % 3])) * dV
             proposals.append((wf, psi, new_psi))
 
         total_dm = float(cp.sum(dM))
@@ -1061,7 +1147,7 @@ class SinkNBody(NBody):
         if total_dm > 0.0:
             remainder = cp.asarray(dP_psi) - cp.sum(dP_continuum, axis=0)             # numerical allocation convention
             dP = dP_continuum + remainder[None, :] * (dM / total_dm)[:, None]
-        if not (np.isfinite(total_dm) and bool(cp.all(cp.isfinite(dP)))):
+        if not (np.isfinite(total_dm) and bool(cp.all(cp.isfinite(dP))) and bool(cp.all(cp.isfinite(dL_continuum)))):
             raise ValueError("accrete_from_uldm: the mass or momentum transfer is not finite")
 
         # proposed new sink state (nothing assigned yet)
@@ -1107,6 +1193,7 @@ class SinkNBody(NBody):
         self.mass_bh, self.mass_bh_pending, self.mass_res, self.mass_res_pending = new_bh, new_bh_p, new_res, new_res_p
         self.masses = new_masses
         self.velocities, self.velocity_pending = new_v, new_v_p
+        self.angular_momentum = self.angular_momentum + dL_continuum
         self.uldm_regularized_count += regularized
         self.uldm_last_report = report
         if not total_dm > 0.0:
@@ -1115,11 +1202,13 @@ class SinkNBody(NBody):
         self.accretion_history = new_history
         return total_dm
 
-    def add_new_sink(self, mass, position, velocity):
-        """Add a new sink particle (BH of the given mass, empty reservoir). Inputs are validated and copied before any state changes."""
+    def add_new_sink(self, mass, position, velocity, angular_momentum=None):
+        """Add a new sink particle (BH of the given mass, empty reservoir; angular_momentum: its initial L, default zero).
+        Inputs are validated and copied before any state changes."""
         mass = _scalar("mass", mass)
         position = _float_array("position", position, (3,))
         velocity = _float_array("velocity", velocity, (3,))
+        angular_momentum = cp.zeros(3) if angular_momentum is None else _float_array("angular_momentum", angular_momentum, (3,))
         self._ensure_pending()
         self.positions = cp.vstack([self.positions, position[None, :]])
         self.velocities = cp.vstack([self.velocities, velocity[None, :]])
@@ -1128,6 +1217,7 @@ class SinkNBody(NBody):
         self.mass_bh_pending = cp.concatenate([self.mass_bh_pending, cp.zeros(1, dtype=cp.float64)])
         self.mass_res_pending = cp.concatenate([self.mass_res_pending, cp.zeros(1, dtype=cp.float64)])
         self.velocity_pending = cp.vstack([self.velocity_pending, cp.zeros((1, 3), dtype=cp.float64)])
+        self.angular_momentum = cp.vstack([self.angular_momentum, angular_momentum[None, :]])
         self.masses = self.mass_bh + self.mass_res
         self.N += 1
 
@@ -1149,6 +1239,8 @@ class SinkNBody(NBody):
                 initial_velocities=new_sinks_data['velocities']
             )
             new_sys.E_diss_formation_total = formation_energy
+            if 'angular_momenta' in new_sinks_data:
+                new_sys.angular_momentum = cp.asarray(new_sinks_data['angular_momenta'], dtype=cp.float64)
             for name, value in getattr(simulation, "_sink_instance_settings", {}).items():       # restored from a checkpoint
                 setattr(new_sys, name, value)
             return new_sys
@@ -1157,7 +1249,8 @@ class SinkNBody(NBody):
                 existing_sink_system.add_new_sink(
                     mass=new_sinks_data['masses'][i],
                     position=new_sinks_data['positions'][i],
-                    velocity=new_sinks_data['velocities'][i]
+                    velocity=new_sinks_data['velocities'][i],
+                    angular_momentum=new_sinks_data['angular_momenta'][i] if 'angular_momenta' in new_sinks_data else None
                 )
             existing_sink_system.E_diss_formation_total += formation_energy     # after the sinks were accepted
             return existing_sink_system
@@ -1172,8 +1265,12 @@ class SinkNBody(NBody):
     def drain_reservoir(self, dt, *, report_transfer=False):
         """Move mass from the reservoir to the BH, exponentially: the fraction -expm1(-dt / tau) per call (all of it for
         tau = 0 and dt > 0). dt must be finite and >= 0, checked before the state changes; dt = 0 moves nothing (also for
-        tau = 0). The total mass does not change. The change of the logged gravitational energy that follows from moving mass
-        between the two Gaussians is not booked in E_diss. With report_transfer, return the mass transferred."""
+        tau = 0). The total mass does not change. Moving mass between the two Gaussians (widths softening_cusp and softening_bh)
+        changes the sink-sink potential energy potential_energy_analytic(); the energy before minus the energy after is added to
+        E_diss_kin_total (same sign as the other events), so that K + W + E_diss does not jump. Only the
+        sink-sink part is booked: the change of the grid-sink cross energy (ULDM, gas) and of the static-potential term stays
+        outside the ledger. The booking matches the logged W exactly with smooth_force=True (Diagnostics uses the same analytic energy); with
+        smooth_force=False the logged W is a grid integral and only approximately agrees. Nothing is booked for softening_cusp == softening_bh. With report_transfer, return the mass transferred."""
         dt = _check_dt(dt, "drain_reservoir")
         if self.N == 0 or dt == 0.0:
             return 0.0 if report_transfer else None
@@ -1191,9 +1288,13 @@ class SinkNBody(NBody):
         new_res, new_res_p = _credit(new_res, new_res_p, -dMp)
         new_bh, new_bh_p = _credit(self.mass_bh, self.mass_bh_pending, dM)
         new_bh, new_bh_p = _credit(new_bh, new_bh_p, dMp)
+        book = float(self.softening_cusp) != float(self.softening_bh) and bool(cp.any(dM != 0.0) or cp.any(dMp != 0.0))
+        U_before = float(self.potential_energy_analytic()) if book else 0.0
         self.mass_res, self.mass_res_pending = new_res, new_res_p
         self.mass_bh, self.mass_bh_pending = new_bh, new_bh_p
         self.masses = self.mass_bh + self.mass_res
+        if book:
+            self.E_diss_kin_total += U_before - float(self.potential_energy_analytic())
         if report_transfer:
             return float(cp.sum(dM) + cp.sum(dMp))
 
@@ -1275,6 +1376,7 @@ class SinkNBody(NBody):
         pbh = cp.asnumpy(self.mass_bh_pending).astype(np.float64, copy=True)
         pres = cp.asnumpy(self.mass_res_pending).astype(np.float64, copy=True)
         vpend = cp.asnumpy(self.velocity_pending).astype(np.float64, copy=True)
+        ang = cp.asnumpy(self.angular_momentum).astype(np.float64, copy=True)
 
         if not hasattr(self, "E_diss_merge_total"):
             self.E_diss_merge_total = 0.0
@@ -1344,11 +1446,15 @@ class SinkNBody(NBody):
 
             # merge state (mass + momentum conserved); the centre of mass is taken along the minimum-image
             # displacement, so a pair across the box edge merges at the edge, not in the middle of the box
-            pos[i] = pos[i] + (m2 / mnew) * min_image(pos[j] - pos[i])
+            d_ij = min_image(pos[j] - pos[i])
+            v_i0, v_j0 = vel[i].copy(), vel[j].copy()
+            pos[i] = pos[i] + (m2 / mnew) * d_ij
             pos[i] = lower + np.mod(pos[i] - lower, L)
             m1x, m2x = m1 + pbh[i] + pres[i], m2 + pbh[j] + pres[j]
             w1, w2 = m1x / (m1x + m2x), m2x / (m1x + m2x)
             vel[i], vpend[i] = _credit(vel[i], w1 * vpend[i] + w2 * vpend[j], w2 * (vel[j] - vel[i]))
+            # L about the new centre: both spins plus the orbital angular momentum of the pair (r_i - X = -m2/M d, r_j - X = m1/M d)
+            ang[i] = ang[i] + ang[j] + m1x * np.cross(-(m2 / mnew) * d_ij, v_i0 - vel[i]) + m2x * np.cross((m1 / mnew) * d_ij, v_j0 - vel[i])
             for big, pend in ((mbh, pbh), (mres, pres)):                                # compensated sum: the rounding is kept
                 s, e = _two_sum(big[i], big[j])
                 big[i], pend[i] = _two_sum(s, pend[i] + pend[j] + e)
@@ -1356,6 +1462,7 @@ class SinkNBody(NBody):
             pos = np.delete(pos, j, axis=0)
             vel = np.delete(vel, j, axis=0)
             vpend = np.delete(vpend, j, axis=0)
+            ang = np.delete(ang, j, axis=0)
             mbh = np.delete(mbh, j)
             mres = np.delete(mres, j)
             pbh = np.delete(pbh, j)
@@ -1375,6 +1482,7 @@ class SinkNBody(NBody):
         self.mass_bh_pending = cp.asarray(pbh, dtype=cp.float64)
         self.mass_res_pending = cp.asarray(pres, dtype=cp.float64)
         self.velocity_pending = cp.asarray(vpend, dtype=cp.float64)
+        self.angular_momentum = cp.asarray(ang, dtype=cp.float64)
         self.masses = self.mass_bh + self.mass_res
         self.N = int(self.masses.size)
 
@@ -1492,6 +1600,9 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
       onto itself on the periodic grid raises ValueError;
     - a sink consumes ALL particles within the aggregation radius of its cell and the gas excess above the threshold in the
       cells of the footprint (at most the gas above its density floor; the cell energy scales with its mass; velocity stays).
+      The excess is measured on the consumable density only (gas + particles, without extra_density): a cell whose gas is below
+      the threshold keeps it even where the ULDM lifts the total density above the threshold (the seed and the candidate
+      selection still use the total density);
       The density is recomputed after every formation, so overlapping regions never take the same material twice and a
       candidate whose cell fell below the threshold is skipped;
     - with federrath=True a seed must also pass two of the Federrath et al. (2010) checks on the baryons of the region
@@ -1572,7 +1683,7 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
     placed = [cp.asnumpy(e.positions[n]) for e in simulation.baryonic_matter if isinstance(e, SinkNBody) for n in range(e.N)]
     cell_volume = float(simulation.dV)
     gas_offsets = offsets * dx_vec
-    new_masses, new_positions, new_velocities = [], [], []
+    new_masses, new_positions, new_velocities, new_angular_momenta = [], [], [], []
     total_dissipated_energy = 0.0
 
     while True:
@@ -1611,6 +1722,7 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
             total_mass = 0.0
             total_momentum = cp.zeros(3, dtype=cp.float64)
             mass_offset = cp.zeros(3, dtype=cp.float64)         # sum of m * (minimum-image offset from the cell)
+            L_cell = cp.zeros(3, dtype=cp.float64)              # sum of m * offset x v (about the cell; moved to the centre of mass below)
             KE_before = 0.0
             thermal_removed = 0.0                               # internal energy leaving with the gas (not kinetic)
 
@@ -1631,6 +1743,7 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
                 total_mass += m * n_nearby
                 total_momentum += cp.sum(v * m, axis=0)
                 mass_offset += m * cp.sum(off[nearby], axis=0)
+                L_cell += m * cp.sum(cp.cross(off[nearby], v), axis=0)
                 keep = ~nearby
                 baryons.positions = baryons.positions[keep]
                 baryons.velocities = baryons.velocities[keep]
@@ -1645,7 +1758,8 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
                 threshold_here = density_threshold[cells] if isinstance(density_threshold, cp.ndarray) and density_threshold.ndim > 0 \
                     else density_threshold
                 removable = cp.maximum(rho_gas - float(getattr(gas, "rho_floor", 0.0)), 0.0)
-                excess = cp.minimum(cp.maximum(density[cells] - threshold_here, 0.0), removable)
+                consumable = density[cells] if extra_density is None else density[cells] - extra_density[cells]   # gas + particles, no ULDM
+                excess = cp.minimum(cp.maximum(consumable - threshold_here, 0.0), removable)
                 dm = excess * cell_volume
                 if not float(dm.sum()) > 0.0:
                     continue
@@ -1653,6 +1767,7 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
                 total_mass += float(dm.sum())
                 total_momentum += cp.sum(dm[:, None] * vel, axis=0)
                 mass_offset += cp.sum(dm[:, None] * cp.asarray(gas_offsets), axis=0)
+                L_cell += cp.sum(dm[:, None] * cp.cross(cp.asarray(gas_offsets), vel), axis=0)
                 KE_before += float(0.5 * cp.sum(dm * cp.sum(vel ** 2, axis=1)))
                 rho_safe = cp.where(rho_gas > 0.0, rho_gas, 1.0)
                 thermal_removed += float(cp.sum(excess * (gas.E[cells] / rho_safe - 0.5 * cp.sum(vel ** 2, axis=1)))) * cell_volume
@@ -1669,6 +1784,7 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
                 new_masses.append(total_mass)
                 new_positions.append(sink_pos)
                 new_velocities.append(v_sink)
+                new_angular_momenta.append(L_cell - cp.cross(mass_offset, v_sink))      # sum m (r - X) x (v - V) about the centre of mass
                 placed.append(cp.asnumpy(sink_pos))             # only a sink that really formed blocks later candidates
                 sink_tracker.reset_cell(ix, iy, iz)
                 handled[cells] = True                           # the footprint of a formed sink: no second seed in it
@@ -1681,5 +1797,6 @@ def check_and_create_sinks(simulation, sink_tracker, density_threshold, aggregat
         'masses': cp.array(new_masses, dtype=cp.float64),
         'positions': cp.stack(new_positions, axis=0),
         'velocities': cp.stack(new_velocities, axis=0),
+        'angular_momenta': cp.stack(new_angular_momenta, axis=0),
         'E_diss_formation': float(total_dissipated_energy)
     }

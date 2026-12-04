@@ -53,10 +53,10 @@ from the current state (two reductions with a transfer to the host). `_substeps(
 
 `_sweep_axis` (one axis, the axis is moved to the front, periodic neighbours by `cp.roll`):
 
-1. **Slopes.** For every conserved component $U\in\{\rho,m_i,E\}$ separately: $s_i=\mathrm{minmod}(U_i-U_{i-1},\,U_{i+1}-U_i)$ with $\mathrm{minmod}(a,b)=\tfrac12(\operatorname{sgn}a+\operatorname{sgn}b)\min(\lvert a\rvert,\lvert b\rvert)$.
-2. **Interface states** at $i+\tfrac12$: $U^L=U_i+\tfrac12 s_i$, $U^R=U_{i+1}-\tfrac12 s_{i+1}$ (piecewise-linear MUSCL on the conserved variables).
-3. **Near-vacuum fallback.** Limiting $\rho$ and $m$ independently can leave a face with finite momentum and a tiny density. Where the face velocity $\lvert m^{L,R}_\mathrm{axis}/\max(\rho^{L,R},\rho_\mathrm{floor})\rvert$ exceeds $10\max(s_i,s_{i+1})$ with $s=\lvert v\rvert+c_s$ of the two adjacent cells, that face takes the cell-centred (first-order) states of both components **[test: `test_gas_vacuum_hole_between_flows`]**.
-4. $\rho^{L,R}\ge\rho_\mathrm{floor}$; pressures $P^{L,R}$ from the conserved states with the floors ([floors](gas-floors)).
+1. **Slopes.** For every primitive variable $U\in\{\rho,v_i,P\}$ separately ($v_i=m_i/\max(\rho,\rho_\mathrm{floor})$, $P$ from the cell state with the floor): $s_i=\mathrm{minmod}(U_i-U_{i-1},\,U_{i+1}-U_i)$ with $\mathrm{minmod}(a,b)=\tfrac12(\operatorname{sgn}a+\operatorname{sgn}b)\min(\lvert a\rvert,\lvert b\rvert)$.
+2. **Interface states** at $i+\tfrac12$: $U^L=U_i+\tfrac12 s_i$, $U^R=U_{i+1}-\tfrac12 s_{i+1}$ (piecewise-linear MUSCL on the primitive variables; reconstructing $E$ and $m$ with independent limiters made the face pressure a difference of large numbers, negative for cold supersonic flow).
+3. **Near-vacuum fallback.** Where the face velocity $\lvert v^{L,R}_\mathrm{axis}\rvert$ exceeds $10\max(s_i,s_{i+1})$ with $s=\lvert v\rvert+c_s$ of the two adjacent cells, that face takes the cell-centred (first-order) states of both components **[test: `test_gas_vacuum_hole_between_flows`]**.
+4. $\rho^{L,R}\ge\rho_\mathrm{floor}$ and $P^{L,R}\ge(\gamma-1)\rho^{L,R}e_\mathrm{floor}$ ([floors](gas-floors)); the face momenta and energy follow as $m=\rho v$, $E=P/(\gamma-1)+\tfrac12\rho\lvert v\rvert^2$.
 5. **Flux** (Rusanov, local Lax–Friedrichs), with the sweep direction $k$:
 $$
 \mathbf F=\tfrac12(\mathbf F^L+\mathbf F^R)-\tfrac12\,s_{\max}(\mathbf U^R-\mathbf U^L),\qquad s_{\max}=\max\big(\lvert v_k^L\rvert+c^L,\ \lvert v_k^R\rvert+c^R\big),

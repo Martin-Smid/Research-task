@@ -49,8 +49,10 @@ re-run for this document).
 - Candidates are the cells that are the density maximum within `gas_r_acc_cells` cells (one GPU filter pass), taken densest first;
   none within that radius of an existing sink or of one created in the same call. A skipped cell keeps its count and may form
   a sink later, e.g. after the neighbouring sink has moved away.
-- **One sink consumes both**: all particles within the radius, and in every cell within the radius the gas excess of the total
-  density over the threshold (at most the gas density of the cell; the cell energy scales with its mass).
+- **One sink consumes both**: all particles within the radius, and in every cell within the radius the excess of the consumable
+  density (gas + particles, **without** the ULDM) over the threshold (at most the gas density above its floor; the cell energy
+  scales with its mass). The ULDM only helps to select the seed: a cell whose gas is below the threshold keeps all of it, even
+  where the ULDM lifts the total density above the threshold (then the seed is skipped and no sink forms).
 - The sink is placed at the **centre of mass** of what it consumed and carries its total mass and momentum. The kinetic energy
   lost and the internal energy of the removed gas are stored in `E_diss_formation_total` (part of `E_diss`, hence of `E_tot_cons`).
 - New sinks are merged into one `SinkNBody` system (`SinkNBody.merge_or_create`), which is appended to `sim.baryonic_matter`.

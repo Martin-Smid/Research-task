@@ -331,6 +331,11 @@ Kinds of check on this page: a **regression test** asserts exact or tolerance-bo
 | `test_sink_gas_accretion_invalid.py` | **PASS**, 1.9 s | invalid or overflowing gas states are rejected before any change; vacuum gives no accretion |
 | `test_sink_bondi_local.py` | **PASS**, 0.8 s | the local Bondi-Hoyle rate; the default stays the constant $c_s$ |
 | `test_sink_reservoir_pending.py` | **PASS**, 7.2 s | `drain_reservoir` moves the represented and the pending reservoir mass exactly |
+| `test_sink_angular_momentum.py` | **PASS** | passive angular momentum of the sinks: capture, Bondi, ULDM, formation, merge against independent evaluations; checkpoint round trip |
+| `test_sink_formation_uldm_consumption.py` | **PASS** | formation consumes gas and particles only: gas below the threshold stays untouched under a ULDM peak, the excess is measured on gas + particles |
+| `test_sink_uldm_hui_shared_speed.py` | **PASS** | `"hui"`: one $v_\mathrm{eff}$ per sink for all fields, unitary mixing of the fields leaves the rate unchanged, one field unchanged, regularisation once per sink |
+| `test_sink_gas_eddington_cap.py` | **PASS** | optional Eddington cap: off = unchanged, on = at most $\Delta t\,\dot M_\mathrm{Edd}$ per sink, mass and momentum conserved, invalid use rejected |
+| `test_sink_drain_energy_ledger.py` | **PASS** | the reservoir drain books $U_\mathrm{ss}$ into `E_diss_kin_total`, $K+W+E_\mathrm{diss}$ continuous; merge regression with different softenings |
 | `test_sink_uldm_absorption_model.py` | **PASS**, 1.7 s | the numerical model of the ULDM absorption (summed rates, `expm1`, BH mass, normalised kernel, the `"hui"` closure); numerics only |
 | `test_sink_uldm_transaction.py` | **PASS**, 13.2 s | the absorption is a transaction; the sinks gain what $\psi$ lost (exact rational mass check, independent momentum), sub-resolution increments are kept in the pending mass |
 | `test_sink_uldm_accretion.py` | **PASS**, 10.4 s | plane wave: $\Delta M=K\rho_0\,\Delta t$ to $10^{-5}$; mass of $\psi$ plus sink conserved in `evolve`; the energy is booked only with the flag on |

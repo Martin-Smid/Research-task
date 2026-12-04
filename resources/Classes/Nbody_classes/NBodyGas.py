@@ -45,7 +45,8 @@ class NBodyGas:
     --------------
     - Conserved variables: rho, mom[i]=rho*v[i], E (total energy density)
     - Pressure (adiabatic): P = (gamma-1) * (E - 0.5*rho*|v|^2)
-    - N-D update: dimensionally split MUSCL (piecewise-linear) reconstruction +
+    - N-D update: dimensionally split MUSCL (piecewise-linear) reconstruction of the
+      primitive variables (rho, v, P; converted back to conserved at the faces) +
       Rusanov (local Lax-Friedrichs) flux, periodic boundaries via cp.roll.
 
     Compatibility
@@ -417,49 +418,55 @@ class NBodyGas:
         moms0 = [mv(m) for m in moms]
         E0 = mv(E)
 
-        # Slopes (cell-centered) for each conserved component
+        # Slopes (cell-centered) of the primitive variables rho, v, P. Limiting the conserved E and m independently made the
+        # face pressure P = (gamma-1)(E - m^2/(2 rho)) a difference of large numbers (negative for cold supersonic flow).
         def slopes(u):
             du_b = u - cp.roll(u, 1, axis=0)
             du_f = cp.roll(u, -1, axis=0) - u
             return self._minmod(du_b, du_f)
 
+        rho_cell = cp.maximum(rho0, self.rho_floor)
+        v0 = [m / rho_cell for m in moms0]
+        P0 = self._pressure_from_conserved(rho0, moms0, E0)
+
         s_rho = slopes(rho0)
-        s_m = [slopes(m) for m in moms0]
-        s_E = slopes(E0)
+        s_v = [slopes(v) for v in v0]
+        s_P = slopes(P0)
 
         # Reconstruct left/right states at interfaces i+1/2
         rho_L = rho0 + 0.5 * s_rho
         rho_R = cp.roll(rho0, -1, axis=0) - 0.5 * cp.roll(s_rho, -1, axis=0)
 
-        m_L = [m + 0.5 * sm for m, sm in zip(moms0, s_m)]
-        m_R = [cp.roll(m, -1, axis=0) - 0.5 * cp.roll(sm, -1, axis=0) for m, sm in zip(moms0, s_m)]
+        v_L = [v + 0.5 * sv for v, sv in zip(v0, s_v)]
+        v_R = [cp.roll(v, -1, axis=0) - 0.5 * cp.roll(sv, -1, axis=0) for v, sv in zip(v0, s_v)]
 
-        E_L = E0 + 0.5 * s_E
-        E_R = cp.roll(E0, -1, axis=0) - 0.5 * cp.roll(s_E, -1, axis=0)
+        P_L = P0 + 0.5 * s_P
+        P_R = cp.roll(P0, -1, axis=0) - 0.5 * cp.roll(s_P, -1, axis=0)
 
-        # Near-vacuum guard: limiting rho and m independently can leave a face with finite momentum but
-        # (floored) tiny density, i.e. a face velocity of 1e10 and more (a vacuum cell between two
-        # diverging flows). Where a face velocity exceeds 10x (|v| + c) of the two adjacent cells, fall
-        # back to their first-order (cell-centred) states for that face.
-        rho_cell = cp.maximum(rho0, self.rho_floor)
-        c_cell = cp.sqrt(self.gamma * self._pressure_from_conserved(rho0, moms0, E0) / rho_cell)
-        s_cell = cp.abs(moms0[axis] / rho_cell) + c_cell
+        # Near-vacuum guard: a face velocity much larger than the adjacent cells' (a vacuum cell between two
+        # diverging flows) falls back to the first-order (cell-centred) states of the two cells for that face.
+        c_cell = cp.sqrt(self.gamma * P0 / rho_cell)
+        s_cell = cp.abs(v0[axis]) + c_cell
         s_face = 10.0 * cp.maximum(s_cell, cp.roll(s_cell, -1, axis=0))
-        bad = (cp.abs(m_L[axis] / cp.maximum(rho_L, self.rho_floor)) > s_face) | \
-              (cp.abs(m_R[axis] / cp.maximum(rho_R, self.rho_floor)) > s_face)
+        bad = (cp.abs(v_L[axis]) > s_face) | (cp.abs(v_R[axis]) > s_face)
         rho_L = cp.where(bad, rho0, rho_L)
         rho_R = cp.where(bad, cp.roll(rho0, -1, axis=0), rho_R)
-        m_L = [cp.where(bad, m, mL) for m, mL in zip(moms0, m_L)]
-        m_R = [cp.where(bad, cp.roll(m, -1, axis=0), mR) for m, mR in zip(moms0, m_R)]
-        E_L = cp.where(bad, E0, E_L)
-        E_R = cp.where(bad, cp.roll(E0, -1, axis=0), E_R)
+        v_L = [cp.where(bad, v, vL) for v, vL in zip(v0, v_L)]
+        v_R = [cp.where(bad, cp.roll(v, -1, axis=0), vR) for v, vR in zip(v0, v_R)]
+        P_L = cp.where(bad, P0, P_L)
+        P_R = cp.where(bad, cp.roll(P0, -1, axis=0), P_R)
 
         # Floors
         rho_L = cp.maximum(rho_L, self.rho_floor)
         rho_R = cp.maximum(rho_R, self.rho_floor)
+        P_L = cp.maximum(P_L, (self.gamma - 1.0) * rho_L * self.e_floor)
+        P_R = cp.maximum(P_R, (self.gamma - 1.0) * rho_R * self.e_floor)
 
-        P_L = self._pressure_from_conserved(rho_L, m_L, E_L)
-        P_R = self._pressure_from_conserved(rho_R, m_R, E_R)
+        # Back to conserved variables at the faces
+        m_L = [rho_L * v for v in v_L]
+        m_R = [rho_R * v for v in v_R]
+        E_L = P_L / (self.gamma - 1.0) + 0.5 * rho_L * sum(v * v for v in v_L)
+        E_R = P_R / (self.gamma - 1.0) + 0.5 * rho_R * sum(v * v for v in v_R)
 
         # Primitive along sweep direction
         vL_k = m_L[axis] / rho_L

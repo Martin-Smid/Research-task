@@ -23,8 +23,14 @@ record of the previous run, `sim.E_diss_sponge_total` carries on, and `sim.acces
 (ev-use-gravity-sinks)=
 ## `use_gravity=False` and sinks
 
-`use_gravity=False` removes the Poisson potential of the density. The analytic sink potential does not depend on it and stays active
-(`max|phi_grav| = 0`, `max|phi_sink|` unchanged), so ψ and baryons still feel the sinks and `W` still contains the sink terms.
+`use_gravity=False` removes all gravity: the Poisson potential of the density and the analytic sink potential
+(`_compute_sink_potential_analytic_kspace` returns zero, so `max|phi_grav| = 0` and `max|phi_sink| = 0`). ψ, particles and gas feel nothing from
+the sinks, and the sink terms of `W` (`W_s_self`, `W_cross`) are zero; the sink density still feels `static_potential`. The direct sink-sink pair
+force of `SinkNBody` is not switched by `use_gravity` (see [SinkNBody](../sink_nbody_class/index.md)).
+
+With sinks present and `use_gravity=True`, `Evolution_Class` checks the phase step every `PHASE_CHECK_EVERY` = 10 steps in `_compute_gravity_fields`: if
+$h\,\max|\phi_\mathrm{grav}+\phi_\mathrm{sink}|/	ilde\hbar$ exceeds the limit of `Simulation.check_time_step_restriction` (`h` > $\pi	ilde\hbar/\max|\phi|$)
+it prints one warning per run with the step number and goes on (no error, results unchanged).
 
 (ev-pieces)=
 ## Using the pieces directly

@@ -100,12 +100,12 @@ class Simulation_Class:
     sink_merging = False
     sink_merge_radius = None
 
-    # True: more precise, more computationally heavy. Particles and sinks (order_of_evolution 2 only) feel the force
-    # averaged over the step (start and predicted end): second order in h for a time-varying source, but one extra baryon
-    # drift, one Poisson solve and one density deposit per step (~1.7x per step with many particles and a sink).
-    # False (default): less precise, cheaper. The force stays frozen at the start of the step (first order in h);
+    # True (default): particles and sinks (order_of_evolution 2 only) feel the force averaged over the step (start and
+    # predicted end): second order in h for a time-varying source, but one extra baryon drift, one Poisson solve and one
+    # density deposit per step (~1.7x per step with many particles and a sink).
+    # False: cheaper, less precise. The force stays frozen at the start of the step (first order in h);
     # set the flag before evolve().
-    baryon_time_centered_force = False
+    baryon_time_centered_force = True
 
     @parameter_check(int, list, int, (int, float), (int, float),int, _NUMBER, _NUMBER,bool, bool, object, (str, type(None)), bool,(type(None),dict), dict,bool,bool,_NUMBER,str)
     def __init__(self, dim, boundaries, N, total_time, h,order_of_evolution = 2, m_s=2.5e-22, sponge_V0 =0.6 ,use_sponge=False, use_gravity=True,
@@ -682,6 +682,10 @@ class Simulation_Class:
 
         return self.evolution.get_wave_function_at_time(time)
 
+    def _phase_step_limit(self, phi_max):
+        """Potential limit on the time step, 2 pi h_bar_tilde / max|phi| (the allowed step is half of it); shared with the runtime check in Evolution."""
+        return 2 * np.pi * self.h_bar_tilde * (1 / max(phi_max, 1e-10))
+
     def check_time_step_restriction(self):
         """
         Check if the time step satisfies the stability criteria.
@@ -718,7 +722,7 @@ class Simulation_Class:
         if phi_max < 1e-10:
             phi_max = 1e-10
 
-        second_constraint = (2 * np.pi * (self.h_bar_tilde) * (1 / phi_max))
+        second_constraint = self._phase_step_limit(phi_max)
 
         # Maximum allowed time step
         max_allowed_dt = 0.5 * min(float(first_constraint), float(second_constraint))

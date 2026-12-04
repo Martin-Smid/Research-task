@@ -86,7 +86,7 @@ effect (see [Initialization and repeated calls](ev-init)). The column *Read* say
 | `use_sponge`, `sponge_V0` | live (propagator reads `sim.sponge_potential`) | Absorbing factor in the ψ kick; the removed energy is booked into `E_diss`. |
 | `sink_formation` | at initialization (thresholds resolved there) | Formation check before every step, see [The loop](ev-loop). |
 | `sim.sink_accretion`, `sim.sink_accretion_uldm`, `sim.sink_merging` | live (every step) | Sink hooks before every step, see [The loop](ev-loop). |
-| `sim.baryon_time_centered_force` | live (every step) | Time-centred force for particles and sinks, order 2 only, see [Time-centred force](ev-time-centred). |
+| `sim.baryon_time_centered_force` | live (every step) | Time-centred force for particles and sinks (default `True`), order 2 only, see [Time-centred force](ev-time-centred). |
 | `save_max_vals` | at initialization | Maximum of the total density per step, `max_values.csv`. |
 
 ## Contents

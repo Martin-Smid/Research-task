@@ -75,6 +75,7 @@ $\mathrm dx_\mathrm{min}$ is `min(sim.dx)`. For $N_g=16$ on $[-10,10]^3$ ($\math
 | `mass_bh`, `mass_res`, `masses` | `(N,)` CuPy `float64` | BH mass, reservoir mass, and `masses = mass_bh + mass_res`; `masses` is a separate array, so code that changes `mass_bh` or `mass_res` has to update it too (the methods of the class do) |
 | `mass_bh_pending`, `mass_res_pending` | `(N,)` CuPy `float64` | the part of the BH and reservoir masses below the floating-point resolution of `mass_bh`, `mass_res`; the exact mass is `mass_bh + mass_bh_pending` ([compensated pairs](sn-compensated)); not included in `masses` |
 | `velocity_pending` | `(N, 3)` CuPy `float64` | the same for the velocity |
+| `angular_momentum` | `(N, 3)` CuPy `float64` | orbital angular momentum $\mathbf L_s=\sum m(\mathbf r-\mathbf x_s)	imes(\mathbf v-\mathbf v_s)$ of everything the sink took (capture, Bondi, ULDM absorption, formation, merge); passive bookkeeping, it does not act on the dynamics ([scheme](sn-angular-momentum)) |
 | `N` | int | number of sinks (decreases by merging, increases with `add_new_sink`) |
 | `smooth_force`, `capture_radius`, `softening_length`, `softening_bh`, `softening_cusp`, `reservoir_tau` | bool, floats | constructor values |
 | `E_diss_kin_total`, `E_diss_kin_last`, `E_diss_formation_total`, `E_diss_merge_total`, `E_diss_uldm_total` | floats | cumulative energy totals and the last capture increment ([energy](sn-energy)) |
@@ -112,11 +113,11 @@ These attributes exist on the class with the default value and may be overridden
 | `potential_energy_analytic()` | float | sink-sink potential energy of the Gaussian bodies ([energy](sn-energy)) |
 | `kinetic_energy()` | 0-dimensional CuPy array | $\tfrac12\sum_i M_i\lvert\mathbf v_i\rvert^2$ with the per-sink masses |
 | `accrete_from_baryons(baryon_systems)` | int | captures particles; returns their number ([scheme](sn-accretion-particles)) |
-| `accrete_from_gas(gas_system, dt, sound_speed=None, lam=None, rho_min_factor=2.0, conserve_momentum=True, use_reservoir=True)` | float | Bondi accretion; returns the mass ([scheme](sn-accretion-gas)) |
+| `accrete_from_gas(gas_system, dt, sound_speed=None, lam=None, rho_min_factor=2.0, conserve_momentum=True, use_reservoir=True, eddington_limit=False, eddington_efficiency=0.1)` | float | Bondi accretion, optionally capped at the Eddington rate; returns the mass ([scheme](sn-accretion-gas)) |
 | `accrete_from_uldm(wave_functions, dt)` | float | absorption of ULDM; returns the mass credited ([scheme](sn-accretion-uldm)) |
 | `drain_reservoir(dt, *, report_transfer=False)` | `None` or `float` | moves reservoir mass to the BH ([scheme](sn-reservoir)). With `report_transfer=True`, returns the transferred mass, including `0.0` for a zero timestep |
 | `merge_close_sinks(r_merge=None, r_merge_cells=None, bound_check=True, v_factor=1.0, max_merges_per_call=None)` | `(n_merged, dE_diss)` | merging ([scheme](sn-merging)) |
-| `add_new_sink(mass, position, velocity)` | `None` | appends a sink with an empty reservoir; the inputs are validated and copied first |
+| `add_new_sink(mass, position, velocity, angular_momentum=None)` | `None` | appends a sink with an empty reservoir (initial L zero by default); the inputs are validated and copied first |
 | `merge_or_create(existing_sink_system, new_sinks_data, simulation)` (static) | `SinkNBody` | used by `Evolution_Class` after a formation ([formation](sn-formation)) |
 | `pending_mass_total()` | float | sum of `mass_bh_pending` and `mass_res_pending` |
 
@@ -125,11 +126,11 @@ The remaining methods have underscore names: `_pair_accelerations`, `_reciprocal
 (sn-checkpoint)=
 ## Checkpoint, run configuration and outputs
 
-`checkpointing._save_component` writes `component_<i>_SinkNBody.npz` with the arrays `positions`, `velocities`, `mass_bh`, `mass_res`, `masses`, `mass_bh_pending`, `mass_res_pending`, `velocity_pending`, and puts into the manifest: `N`, `capture_radius`, `softening_length`, `softening_bh`, `softening_cusp`, `reservoir_tau`, the five `E_diss_*` values, `total_accreted_mass`, `accretion_history`, `smooth_force`, `settings` (the effective value of every name in `INSTANCE_SETTINGS`) and `counters` (`INSTANCE_COUNTERS`). `_restore_component` creates the object with `SinkNBody.__new__` (no constructor call, no validation) and sets the stored values, `m_particle = 1.0`, `name = "sinks"` and an empty density cache. A three-sink object with a reservoir, non-zero pending arrays, a history and non-default settings was saved, passed through `json`, and restored; compared attribute by attribute **[run]** ([example 5](sn-example-checkpoint)):
+`checkpointing._save_component` writes `component_<i>_SinkNBody.npz` with the arrays `positions`, `velocities`, `mass_bh`, `mass_res`, `masses`, `mass_bh_pending`, `mass_res_pending`, `velocity_pending`, `angular_momentum` (zeros when absent in an older file), and puts into the manifest: `N`, `capture_radius`, `softening_length`, `softening_bh`, `softening_cusp`, `reservoir_tau`, the five `E_diss_*` values, `total_accreted_mass`, `accretion_history`, `smooth_force`, `settings` (the effective value of every name in `INSTANCE_SETTINGS`) and `counters` (`INSTANCE_COUNTERS`). `_restore_component` creates the object with `SinkNBody.__new__` (no constructor call, no validation) and sets the stored values, `m_particle = 1.0`, `name = "sinks"` and an empty density cache. A three-sink object with a reservoir, non-zero pending arrays, a history and non-default settings was saved, passed through `json`, and restored; compared attribute by attribute **[run]** ([example 5](sn-example-checkpoint)):
 
 | Attribute | After restore |
 |---|---|
-| the eight arrays, `N`, the constructor scalars, `smooth_force`, the five `E_diss_*`, `total_accreted_mass`, `bondi_local`, `uldm_model`, `uldm_cross_section_scale`, `uldm_to_reservoir`, `uldm_regularized_count`, `uldm_last_report` | identical in value and type; the arrays bit for bit |
+| the nine arrays, `N`, the constructor scalars, `smooth_force`, the five `E_diss_*`, `total_accreted_mass`, `bondi_local`, `uldm_model`, `uldm_cross_section_scale`, `uldm_to_reservoir`, `uldm_regularized_count`, `uldm_last_report` | identical in value and type; the arrays bit for bit |
 | `accretion_history` | equal in value; the tuples come back as lists (the manifest is JSON) |
 | `_density_cache_valid` | `False` (set to `True` by hand in the original) |
 | `m_particle`, `name` | 1.0 and `"sinks"` (the original had $1/N$ and `"baryons"`) |

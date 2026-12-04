@@ -208,6 +208,7 @@ def _save_component(directory: Path, index: int, component: Any) -> dict[str, An
             mass_bh_pending=component.mass_bh_pending,
             mass_res_pending=component.mass_res_pending,
             velocity_pending=component.velocity_pending,
+            angular_momentum=component.angular_momentum,
         )
         metadata = {
             "N": component.N,
@@ -483,9 +484,9 @@ def _restore_component(
             component.mass_bh = cp.asarray(arrays["mass_bh"])
             component.mass_res = cp.asarray(arrays["mass_res"])
             component.masses = cp.asarray(arrays["masses"])
-            for name in ("mass_bh_pending", "mass_res_pending", "velocity_pending"):          # absent in older checkpoints: zero
+            for name in ("mass_bh_pending", "mass_res_pending", "velocity_pending", "angular_momentum"):   # absent in older checkpoints: zero
                 component.__dict__[name] = cp.asarray(arrays[name]) if name in arrays.files else cp.zeros_like(
-                    component.velocities if name == "velocity_pending" else component.mass_bh)
+                    component.velocities if name in ("velocity_pending", "angular_momentum") else component.mass_bh)
             component.m_particle = 1.0
             component.name = "sinks"
             component._density_cache = None

@@ -96,6 +96,8 @@ class Diagnostics:
                 W_s_self = 0.5 * cp.sum(rho_s * phi_s) * dV
             W_cross = 0.5 * (cp.sum(rho_w * phi_s) + cp.sum(rho_s * phi_w)) * dV
             rho_all = rho_w + rho_s
+            if not self.simulation.use_gravity:  # no gravity: no sink self or cross energy (rho_s still feels the static potential)
+                W_s_self = W_cross = 0.0
         else:  # no sinks: W_s_self and W_cross are exactly 0
             W_s_self = W_cross = 0.0
             rho_all = rho_w

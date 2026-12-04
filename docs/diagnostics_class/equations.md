@@ -30,7 +30,7 @@ gas (`NBodyGas`); every system that has the method is included, sinks and gas as
 
 Let $\rho_w$ = `total_density` (waves, particles and gas, deposited without sinks), $\phi_w$ = `propagator.compute_gravity_potential(rho_w, use_external=False)` (always the potential of the density that is passed in, also when `add_external_density` makes the dynamics use the external density: the energy is that of `total_density`, not of the density that drives the kick; the periodic Poisson
 solution of $\rho_w$, zero mean, zero everywhere with `use_gravity=False`; see [Poisson solver](prop-poisson)), $\phi_s$ = `sink_potential()` (analytic periodic potential of all
-sinks, not evaluated if there are no sinks), and $\rho_s$ the density deposited by the sinks (`deposit_to_grid_smoothed()` for a sink system with `smooth_force`, otherwise `deposit_to_grid()`).
+sinks, not evaluated if there are no sinks; zero with `use_gravity=False`, where $W_{ss}$ and the cross terms are set to zero), and $\rho_s$ the density deposited by the sinks (`deposit_to_grid_smoothed()` for a sink system with `smooth_force`, otherwise `deposit_to_grid()`).
 
 $$
 W_\mathrm{self} = \underbrace{\tfrac12\!\int\!\rho_w\phi_w\,dV}_{W_{ww}}

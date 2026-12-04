@@ -46,7 +46,7 @@ Leapfrog kick–drift–kick with the interior kicks merged; coefficient `{'full
 
 1. **ψ kick** (`_kick_all_wave_functions`) with `dt = h`, times `0.5` if `is_first`, else `1.0`: the full kick is the closing half kick of the
    previous step plus the opening half kick of this one. It uses `total_density` at $t_n$: $\phi$ is the Poisson solution (zero if
-   `use_gravity=False`; the density of `add_external_density` replaces it), the analytic sink potential is added, and for every component
+   `use_gravity=False`; the density of `add_external_density` replaces it), the analytic sink potential is added (zero if `use_gravity=False`), and for every component
    $V = \phi + V_\mathrm{self\text{-}int} + V_\mathrm{sponge}$ (complex with a sponge) times the precomputed static-potential propagator. With a
    sponge, `_book_sponge_energy` adds the removed energy to `sim.E_diss_sponge_total`. It returns $(\phi_\mathrm{grav}, \phi_\mathrm{sink})$.
 2. **Baryons** (if any): the same $\phi$ is reused; `_baryon_environment` adds the real part of `static_potential`; `forces_total` =
@@ -74,7 +74,8 @@ a checkpoint continues with a full kick; `start_new_segment` starts with a half 
 (ev-time-centred)=
 ## Time-centred force
 
-`sim.baryon_time_centered_force = True` (order 2 only; particles and sinks, not gas). The force is replaced by
+`sim.baryon_time_centered_force` (default `True`; order 2 only; particles and sinks, not gas; `False` keeps the force frozen at the start
+of the step). The force is replaced by
 $(F_{t_n} + F_{\text{predicted } t_{n+1}})/2$. The predicted end force comes from a trial drift: particles and sinks drift with the start force,
 ψ drifts (its density does not depend on the baryons, so this is the real ψ drift and step 3 is skipped), the gravity fields are rebuilt from the
 new density, and the particles are put back to their saved positions and velocities. It costs one more Poisson solve and one more set of force

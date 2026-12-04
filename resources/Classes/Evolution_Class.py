@@ -68,6 +68,10 @@ class Evolution_Class:
         self._sponge_k2 = None  # |k|^2 on the grid, for the sponge energy bookkeeping
 
         self._last_checkpoint_step = None
+        self._step = 0                 # current step, for the runtime phase-step check in _compute_gravity_fields
+        self._phase_warned = False
+
+    PHASE_CHECK_EVERY = 10             # steps between the runtime phase-step checks (one max reduction each)
 
     def evolve(self, wave_functions, save_every=1, start_step=0, diagnostics_every=3):
         """
@@ -354,6 +358,7 @@ class Evolution_Class:
         if self.order not in evolution_methods:
             raise ValueError(f"Order {self.order} is not supported. Use 2, 4, or 6.")
 
+        self._step = step
         is_first = (step == 0)
         if is_first:
             print("is first")
@@ -586,8 +591,18 @@ class Evolution_Class:
 
     def _compute_gravity_fields(self, total_density):
         """Fresh fields for one stage; never cached across drifts or accretion."""
-        return (self.propagator.compute_gravity_potential(total_density),
-                self._compute_sink_potential_analytic_kspace())
+        phi_gravity, phi_sink = (self.propagator.compute_gravity_potential(total_density),
+                                 self._compute_sink_potential_analytic_kspace())
+        if not self._phase_warned and self._step % self.PHASE_CHECK_EVERY == 0 and self.simulation.use_gravity \
+                and any(self._is_sink_system(b) for b in (self.simulation.baryonic_matter or [])):
+            # check_time_step_restriction sees only the initial state without the sinks: warn once when the phase step gets too large
+            phi_max = float(cp.abs(phi_gravity + phi_sink).max())
+            limit = 0.5 * self.simulation._phase_step_limit(phi_max)
+            if self.h > limit:
+                self._phase_warned = True
+                print(f"\nWARNING: step {self._step}: the phase step is too large with the sink potential: h = {self.h} > {limit} "
+                      f"(max|phi_sink + phi_grav| = {phi_max:.3e}); use a smaller h or a larger sink softening.")
+        return phi_gravity, phi_sink
 
     def _kick_all_wave_functions(self, wave_functions, total_density, is_first_step, is_last_step, time_factor_key='full'):
         """Apply kick step to all wave functions with shared density."""
@@ -1221,7 +1236,7 @@ class Evolution_Class:
                 if self._is_sink_system(sys):
                     sink_systems.append(sys)
 
-        if not sink_systems:
+        if not sink_systems or not self.simulation.use_gravity:     # use_gravity=False: no gravity of the sinks either
             shape = (self.simulation.N,) * self.simulation.dim
             return cp.zeros(shape, dtype=cp.float64)
 

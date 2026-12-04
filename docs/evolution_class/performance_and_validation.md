@@ -20,8 +20,8 @@ A Poisson solve is one `rfftn` + one `irfftn` of the real density ([Propagators]
 | Configuration | `rfftn` / `irfftn` and `fftn` / `ifftn` per interior step | total (as with complex transforms) |
 |---|---|---|
 | order 2, ULDM only | 1 / 1 and 1 / 1 | 2 / 2 |
-| order 2, particles | 2 / 4 and 1 / 1 | 3 / 5 |
-| order 2, particles, time-centred force | 4 / 8 and 1 / 1 | 5 / 9 |
+| order 2, particles, frozen force (`baryon_time_centered_force = False`) | 2 / 4 and 1 / 1 | 3 / 5 |
+| order 2, particles, time-centred force (default) | 4 / 8 and 1 / 1 | 5 / 9 |
 | order 2, one sink system (`smooth_force`) with `sink_accretion` | 3 / 7 and 4 / 5 | 7 / 12 |
 | order 2, sponge, no baryons | 2 / 2 and 3 / 1 | 5 / 3 |
 | order 4, ULDM only | 5 / 5 and 4 / 4 | 9 / 9 |
@@ -82,7 +82,8 @@ None of the runs are evidence of convergence at production resolution.
 | Pure ULDM with orders 4 and 6 starts and finishes ([Integration](integration.md)) | **[run, N = 16, 10 steps]**; accuracy for baryons not claimed |
 | Kicks and drifts of the order 4 and 6 coefficients each sum to 1; coefficient values | obtained by running `_calculate_coefficients_and_propagators` |
 | Repeated `evolve()` after a finished run: new `Evolution_Class`, new folder, half kick, energies continue ([API](api.md)) | **[run]** |
-| `use_gravity=False`: `max\|phi_grav\| = 0`, `max\|phi_sink\|` unchanged ([API](api.md)) | **[run]** |
+| `use_gravity=False`: `max\|phi_grav\| = 0`, `max\|phi_sink\| = 0`, no force on a particle, `W_s_self = W_cross = 0` ([API](api.md)) | **[test: `tests/sink/test_sink_gravity_off.py`]** |
+| Runtime phase-step warning with a heavy compact sink: one warning per run with the step number; none for a light sink, without a sink or with `use_gravity=False` ([API](api.md)) | **[test: `tests/other/test_time_step_sink_runtime_warning.py`]** |
 | `compute_energy` equals the last row of `energy.csv` ([API](api.md)) | **[run]** |
 | `compute_rotation_curves` outside the loop ([API](api.md)) | **[unverified]** |
 | Manual kick/drift loop (N = 16, 5 steps) is bitwise identical to `evolve` ([API](api.md)) | **[run]** |

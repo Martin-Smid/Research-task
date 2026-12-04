@@ -106,11 +106,12 @@ defaults.
 | `sim.sink_accretion_uldm` | `False` | Together with `sink_accretion`: sinks also absorb ψ; see [ULDM accretion](sim-sink-accretion). |
 | `sim.sink_merging` | `False` | Merge gravitationally bound sinks closer than the merge radius, every step. |
 | `sim.sink_merge_radius` | `None` | Merge radius in length units; `None` = capture radius. |
-| `sim.baryon_time_centered_force` | `False` | Particles and sinks feel the force averaged over the step (order 2 only). |
+| `sim.baryon_time_centered_force` | `True` | Particles and sinks feel the force averaged over the step (order 2 only); `False`: frozen force, cheaper. |
 | `sim.strict_time_step` | `True` | `True`: a step above the stability limit raises `ValueError`; `False`: warning only. |
 
 **Time-centred force.** Second order in `h` for a time-varying source, at the cost of an extra drift, density deposit and Poisson solve,
-about **1.7×** per step. With the switch off the force is frozen at the start of the step.
+about **1.7×** per step. It is on by default; with the switch off (`sim.baryon_time_centered_force = False`) the force is frozen at the
+start of the step (first order in `h`, cheaper). Gas, and orders 4 and 6, are not affected.
 
 ```{warning}
 **Process-wide side effect.** Checkpoint loading also restores `SinkNBody.bondi_local` and `SinkNBody.uldm_cross_section_scale`. These

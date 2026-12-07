@@ -70,3 +70,9 @@ tests/ULDM/results/
 
 # Test evidence plots (generated)
 tests/other/results/
+
+# Particle field-error test results (generated)
+tests/particle/results/
+
+# Gas internal-energy accuracy results (generated)
+tests/gas/results/
